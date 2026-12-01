@@ -60,6 +60,21 @@ package com.mizan.launcher.core
  * driven order — the TV/Watch settings stores are never
  * read by this home, so switching styles loses nothing
  * and the complicated settings simply don't apply here.
+ *
+ * v3.24 ADDED the Cinema style (tvtown-merge Phase 2 —
+ * Haythem 2026-12-01: TV Town's Cinematic Home becomes the
+ * main home inside Sreeb, Sreeb features wired in). The
+ * stored key is "cinema". The renderer is TV Town's
+ * HomeView, hosted by ui/CinemaHomeActivity; Sreeb's
+ * MainActivity stays the only HOME entry and forwards to
+ * the host when the effective style is Cinema (safe mode /
+ * safe shell still force TV before the forward is even
+ * considered — see MainActivity.homeStyleKey). Like Clean,
+ * Cinema reads none of the TV/Watch home-layout stores:
+ * its dock comes from the active profile's favorites
+ * (shared store, read live) and its rows from the shared
+ * library/IPTV stores via the town bridges, so switching
+ * styles loses nothing.
  */
 object HomeStyle {
 
@@ -67,14 +82,16 @@ object HomeStyle {
     const val IPTV = "iptv"
     const val WATCH = "watch"
     const val CLEAN = "clean"
+    const val CINEMA = "cinema"
 
-    /** Picker order: TV first (the fallback), then Watch, then Clean Tracker. */
-    val VALUES: List<String> = listOf(TV, WATCH, CLEAN)
+    /** Picker order: TV first (the fallback), then Watch, then Clean Tracker, then Cinema. */
+    val VALUES: List<String> = listOf(TV, WATCH, CLEAN, CINEMA)
 
     /**
      * The codec: the exact "watch" key selects Watch; the
      * removed "tracker" and "iptv" keys migrate to Watch;
-     * the exact "clean" key selects Clean Tracker;
+     * the exact "clean" key selects Clean Tracker; the
+     * exact "cinema" key selects Cinema (v3.24);
      * EVERYTHING else — missing, empty, garbled, "TV" in the
      * wrong case, an old backup, and the removed "ipad" — is
      * TV.
@@ -84,6 +101,7 @@ object HomeStyle {
         "iptv" -> WATCH
         WATCH -> WATCH
         CLEAN -> CLEAN
+        CINEMA -> CINEMA
         else -> TV
     }
 
@@ -92,4 +110,6 @@ object HomeStyle {
     fun isWatch(style: String): Boolean = style == WATCH
 
     fun isClean(style: String): Boolean = style == CLEAN
+
+    fun isCinema(style: String): Boolean = style == CINEMA
 }

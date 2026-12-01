@@ -1495,8 +1495,32 @@ fun main() {
             HomeStyle.normalize("tracker") == "watch" &&
                 HomeStyle.normalize("iptv") == "watch" && HomeStyle.isIptv("iptv") &&
                 !HomeStyle.isIptv("tv") && !HomeStyle.isIptv("watch"))
-        check("homestyle: value list is tv, watch, clean (the Settings picker order, v3.18)",
-            HomeStyle.VALUES == listOf("tv", "watch", "clean"))
+        // v3.24 RE-PINNED (Cinema joins the picker — tvtown-merge
+        // Phase 2, Haythem's decision: TV Town's Cinematic Home
+        // becomes a Sreeb home style): the value list gains
+        // "cinema" last; every migration assertion is unchanged.
+        check("homestyle: value list is tv, watch, clean, cinema (the Settings picker order, v3.24)",
+            HomeStyle.VALUES == listOf("tv", "watch", "clean", "cinema"))
+        // v3.24 additive: the Cinema codec itself.
+        check("homestyle: cinema survives the codec and nothing else becomes cinema (v3.24)",
+            HomeStyle.normalize("cinema") == "cinema" && HomeStyle.isCinema("cinema") &&
+                !HomeStyle.isCinema("tv") && !HomeStyle.isCinema("watch") &&
+                !HomeStyle.isCinema("clean") && !HomeStyle.isCinema("tracker") &&
+                !HomeStyle.isCinema("Cinema") &&
+                HomeStyle.normalize("Cinema") == "tv" &&
+                !HomeStyle.isClean("cinema") && !HomeStyle.isWatch("cinema"))
+        // v3.24 additive (source): the migration one-shot, the
+        // MainActivity forward, the Settings picker entry and
+        // the host activity are all wired.
+        check("cinema24src: migration + forward + picker + host are wired (v3.24)",
+            java.io.File("app/src/main/java/com/mizan/launcher/MainActivity.kt").readText()
+                .contains("cinemaDefaultApplied324") &&
+                java.io.File("app/src/main/java/com/mizan/launcher/MainActivity.kt").readText()
+                    .contains("forwardToCinemaIfNeeded") &&
+                java.io.File("app/src/main/java/com/mizan/launcher/ui/SettingsActivity.kt").readText()
+                    .contains("HomeStyle.CINEMA") &&
+                java.io.File("app/src/main/java/com/mizan/launcher/ui/CinemaHomeActivity.kt").exists() &&
+                java.io.File("app/src/main/java/com/mizan/launcher/data/TownLibraryBridge.kt").exists())
         check("homestyle: watch survives the codec (v2.3, kept in v3.8)",
             HomeStyle.normalize("watch") == "watch" && HomeStyle.isWatch("watch") &&
                 !HomeStyle.isWatch("tv") &&
@@ -3258,7 +3282,7 @@ fun main() {
                 !browserSrc2.contains("IptvClient.cached"))
         val imagesSrc = src("app/src/main/java/com/mizan/launcher/data/TmdbImages.kt")
         check("iptvstore: image decode is downsampled and the bitmap cache is byte-bounded",
-            imagesSrc.contains("inSampleSize") && imagesSrc.contains("MAX_CACHE_BYTES"))
+            imagesSrc.contains("DecodeBounds.decodeBytesBounded") && imagesSrc.contains("MAX_CACHE_BYTES"))
     }
 
     // ---------- (39) v2.3.1 hotfix: source checks (manifest cleartext + the one true version label) ----------
@@ -4165,9 +4189,13 @@ fun section42() {
         // Clean Tracker home style).
         // Re-pinned in v3.20 (intentional version bump 3.19/42 → 3.20/46 —
         // code 46 skips past fork v3.22's 45 so this installs over it).
-        check("v25src: the app version is 3.20 / code 46 (bumped by v3.20)",
-            gradleSrc.contains("versionName = \"3.20\"") &&
-                gradleSrc.contains("versionCode = 46"))
+        // Re-pinned in v3.23 (intentional version bump 3.22/48 → 3.23/49 —
+        // tvtown-merge Phase 1: Town entry points + the IPTV bridge).
+        // Re-pinned in v3.24 (intentional version bump 3.23/49 → 3.24/50 —
+        // tvtown-merge Phase 2: Cinema home style + the Town host).
+        check("v25src: the app version is 3.24 / code 50",
+            gradleSrc.contains("versionName = \"3.24\"") &&
+                gradleSrc.contains("versionCode = 50"))
     }
 }
 
@@ -5139,9 +5167,13 @@ fun section50() {
         // Re-pinned in v3.17 (intentional version bump 3.16/39 → 3.17/40).
         // Re-pinned in v3.18 (intentional version bump 3.17/40 → 3.18/41).
         // Re-pinned in v3.20 (intentional version bump 3.19/42 → 3.20/46).
-        check("v31src: the version bump is 3.20 / code 46",
-            src("app/build.gradle.kts").contains("versionCode = 46") &&
-                src("app/build.gradle.kts").contains("versionName = \"3.20\""))
+        // Re-pinned in v3.23 (intentional version bump 3.22/48 → 3.23/49 —
+        // tvtown-merge Phase 1: Town entry points + the IPTV bridge).
+        // Re-pinned in v3.24 (intentional version bump 3.23/49 → 3.24/50 —
+        // tvtown-merge Phase 2: Cinema home style + the Town host).
+        check("v31src: the version bump is 3.24 / code 50",
+            src("app/build.gradle.kts").contains("versionCode = 50") &&
+                src("app/build.gradle.kts").contains("versionName = \"3.24\""))
     }
 }
 
@@ -6613,10 +6645,12 @@ fun section57() {
         // v3.18 RE-PINNED (Clean Tracker joins the picker):
         // the picker is TV / Watch / Clean; the tracker/iptv
         // migration assertions below are unchanged.
-        check("watch58: stored tracker + iptv decode to watch; picker is tv/watch/clean (v3.18 re-pin)",
+        // v3.24 RE-PINNED: the picker gains Cinema (tvtown-merge
+        // Phase 2); the migration assertions are unchanged.
+        check("watch58: stored tracker + iptv decode to watch; picker is tv/watch/clean/cinema (v3.24 re-pin)",
             HomeStyle.normalize("tracker") == "watch" &&
                 HomeStyle.normalize("iptv") == "watch" &&
-                HomeStyle.VALUES == listOf("tv", "watch", "clean"))
+                HomeStyle.VALUES == listOf("tv", "watch", "clean", "cinema"))
         check("watch58: migrated profile renders Watch tabs (Home/Library/Apps/Live, v3.9 re-pin)",
             HomeTabs.forStyle(HomeStyle.normalize("tracker")) ==
                 HomeTabs.watchTabs() &&
@@ -6701,8 +6735,11 @@ fun section59() {
         // opening IPTV Live — the single IPTV entry point).
         // v3.18 RE-PINNED: styles are TV/Watch/Clean now; every
         // migration assertion below is unchanged.
-        check("watch59: styles are TV/Watch/Clean; iptv migrates to Watch",
-            HomeStyle.VALUES == listOf("tv", "watch", "clean") &&
+        // v3.24 RE-PINNED: styles are TV/Watch/Clean/Cinema now
+        // (tvtown-merge Phase 2); the migration assertions below
+        // are unchanged.
+        check("watch59: styles are TV/Watch/Clean/Cinema; iptv migrates to Watch (v3.24 re-pin)",
+            HomeStyle.VALUES == listOf("tv", "watch", "clean", "cinema") &&
                 HomeStyle.normalize("iptv") == "watch" &&
                 HomeStyle.normalize("tracker") == "watch" &&
                 HomeStyle.normalize("ipad") == "tv" &&
@@ -7202,11 +7239,11 @@ fun section63() {
         // ---- (4) Poster waiter delivery: source pins on TmdbImages ----
         val imgSrc = src("app/src/main/java/com/mizan/launcher/data/TmdbImages.kt")
         check("prof63: loader keeps a waiter list per key instead of dropping duplicates",
-            imgSrc.contains("waiters") && imgSrc.contains("getOrPut(key)") &&
+            imgSrc.contains("waiters") && imgSrc.contains("waiters[key] = it") &&
                 !imgSrc.contains("inFlight"))
         check("prof63: completion applies the bitmap to every waiter whose tag still matches",
-            imgSrc.contains("for ((view, cb) in served)") &&
-                imgSrc.contains("if (view.tag == url)"))
+            imgSrc.contains("for ((reference, cb) in served)") &&
+                imgSrc.contains("if (view.tag == key)"))
         check("prof63: loader pool, timeouts and decode bounds untouched",
             imgSrc.contains("prestartAllCoreThreads()") &&
                 imgSrc.contains("MAX_DOWNLOAD_BYTES") &&
@@ -7241,8 +7278,10 @@ fun section64() {
                 HomeStyle.normalize("iptv") == "watch" &&
                 HomeStyle.normalize("Clean") == "tv" &&
                 HomeStyle.normalize(null) == "tv" && HomeStyle.normalize("bogus") == "tv")
-        check("clean64: picker order is tv, watch, clean",
-            HomeStyle.VALUES == listOf("tv", "watch", "clean"))
+        // v3.24 RE-PINNED: Cinema joins the picker order last
+        // (tvtown-merge Phase 2), after Clean.
+        check("clean64: picker order is tv, watch, clean, cinema (v3.24 re-pin)",
+            HomeStyle.VALUES == listOf("tv", "watch", "clean", "cinema"))
         check("clean64: clean has no pill tab bar (minimal chrome)",
             HomeTabs.forStyle("clean").isEmpty())
 

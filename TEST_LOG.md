@@ -1,7 +1,7 @@
 # Sreeb (Mizan Launcher) — headless test log
 
 Command: `sh sim/run_sim.sh` (kotlinc -> JVM sim over core/ pure logic)
-Date: 2026-11-02 16:23 UTC
+Date: 2026-12-01 11:38 UTC
 
 Note (v1.2): the v1.1 numeric PIN-pad tests were REPLACED by arrow-PIN
 tests — the numeric PIN is retired (spec section 10.1). All other
@@ -548,7 +548,9 @@ PASS  redditstatus: failure summary names the last result
 PASS  homestyle: missing/garbage decodes to tv
 PASS  homestyle: saved ipad migrates to tv (v2.2 removal)
 PASS  homestyle: saved tracker + iptv migrate to watch (v3.9 removal)
-PASS  homestyle: value list is tv, watch, clean (the Settings picker order, v3.18)
+PASS  homestyle: value list is tv, watch, clean, cinema (the Settings picker order, v3.24)
+PASS  homestyle: cinema survives the codec and nothing else becomes cinema (v3.24)
+PASS  cinema24src: migration + forward + picker + host are wired (v3.24)
 PASS  homestyle: watch survives the codec (v2.3, kept in v3.8)
 PASS  homestyle: root reorder permutes only the root slots
 PASS  homestyle: root reorder keeps nesting intact
@@ -847,7 +849,7 @@ PASS  v25src: tuples are a worker-only blocking read now (tuplesBlocking)
 PASS  v25src: the legacy purge lands via a single commit()
 PASS  v25src: the manifest bootstraps the App class (DiagLog install)
 PASS  v25src: Settings offers Copy diagnostics with the freeze/crash tails
-PASS  v25src: the app version is 3.20 / code 46 (bumped by v3.20)
+PASS  v25src: the app version is 3.24 / code 50
 PASS  aspect: cycle runs Fit -> Stretch -> Zoom -> Fit
 PASS  aspect: garbled/null stored values normalize to Fit
 PASS  aspect: Fit letterboxes a 4:3 video inside the screen
@@ -1102,7 +1104,7 @@ PASS  v31src: Play-in discovers handlers via the intent query ? no hardcoded app
 PASS  v31src: the manifest declares the video/* queries intent (else the picker is always empty)
 PASS  v31src: the Sort sections page + its dialog + the category deep-link exist
 PASS  v31src: discovery Retry forces one TTL-ignoring worker run
-PASS  v31src: the version bump is 3.20 / code 46
+PASS  v31src: the version bump is 3.24 / code 50
 PASS  hero51: missed first (most overdue first), then up-next (today, then unknown)
 PASS  hero51: future episodes are never hero material
 PASS  hero51: missed labels carry Missed + coords + date chip; up-next labels carry Up next + coords
@@ -1335,7 +1337,7 @@ PASS  hero58: For You fallback present without a cached backdrop (blank, not inv
 PASS  poster58: blank Up Next poster fills from the cache; present poster untouched
 PASS  poster58: uncached title keeps a blank poster (card falls back to backdrop)
 PASS  poster58: Continue cards get the same backfill
-PASS  watch58: stored tracker + iptv decode to watch; picker is tv/watch/clean (v3.18 re-pin)
+PASS  watch58: stored tracker + iptv decode to watch; picker is tv/watch/clean/cinema (v3.24 re-pin)
 PASS  watch58: migrated profile renders Watch tabs (Home/Library/Apps/Live, v3.9 re-pin)
 PASS  bar58: unified bar ends with the Settings tile (never clipped off the end)
 PASS  bar58: unified bar carries tabs + info + glyphs + all action tiles
@@ -1348,7 +1350,7 @@ PASS  src58: picker lists exactly TV/Watch (v3.9 re-pin)
 PASS  src58: media-home family is Watch-only
 PASS  src58: both bars use the pill builders + the fit pass (Settings stays on screen)
 PASS  src58: no foreground service anywhere (standing rule)
-PASS  watch59: styles are TV/Watch/Clean; iptv migrates to Watch
+PASS  watch59: styles are TV/Watch/Clean/Cinema; iptv migrates to Watch (v3.24 re-pin)
 PASS  watch59: Watch tabs are Home ? Library ? Apps ? Live, Live last
 PASS  watch59: raw iptv/tracker keys land on the Watch tabs (defensive mapping)
 PASS  missed59: pendingWatchedFor scopes adds/removes to one show
@@ -1444,7 +1446,7 @@ PASS  prof63: Library sections note states the TV reverse
 PASS  prof63: no foreground service in the newly touched files (standing rule)
 PASS  clean64: clean survives the codec and nothing else becomes clean
 PASS  clean64: tracker/iptv still migrate to watch, unknown/case still tv
-PASS  clean64: picker order is tv, watch, clean
+PASS  clean64: picker order is tv, watch, clean, cinema (v3.24 re-pin)
 PASS  clean64: clean has no pill tab bar (minimal chrome)
 PASS  clean64: fixed order is hero, up next, missed, for you, dock
 PASS  clean64: full warm library renders every section in fixed order
@@ -1487,5 +1489,5 @@ PASS  remote65: live-home remote nudge is wired and cleared
 PASS  remote65: Settings has a Phone remote page (toggle, code, revoke)
 PASS  remote65: server binds a site-local address only, is no service, no Compose
 PASS  remote65: protocol port is the documented 47819
-RESULT: 1271 passed, 0 failed, 1271 total
+RESULT: 1273 passed, 0 failed, 1273 total
 ```

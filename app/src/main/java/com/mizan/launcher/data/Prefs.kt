@@ -729,6 +729,17 @@ class Prefs(ctx: Context) {
         get() = PrefsSafe.bool(sp, "clean_default_v319", false)
         set(v) { sp.edit().putBoolean("clean_default_v319", v).apply() }
 
+    /**
+     * v3.24 one-shot (tvtown-merge Phase 2): the first launch
+     * after the update makes Cinema the active profile's home
+     * style. Global (per install), in the same store as the
+     * v3.19 flag; once set, a later deliberate switch to
+     * TV/Watch/Clean is never overridden.
+     */
+    var cinemaDefaultApplied324: Boolean
+        get() = PrefsSafe.bool(sp, "cinema_default_v324", false)
+        set(v) { sp.edit().putBoolean("cinema_default_v324", v).apply() }
+
     /** Phone-remote rate limiting (v3.19): consecutive bad codes + lockout end, persisted so a restart doesn't reset the lockout. */
     var remoteFailureCount: Int
         get() = PrefsSafe.int(sp, "phone_remote_failures", 0)

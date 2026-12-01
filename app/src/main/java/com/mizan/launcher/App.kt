@@ -97,6 +97,22 @@ class App : Application() {
         } catch (e: Exception) {
             // A listener failure must never break process start.
         }
+        // tvtown-merge Phase 1 (v3.23): TV Town's application
+        // inits (Style/Lang/L10n/Frost/Lite/ServiceRepair) —
+        // TvTownApp is not the registered Application class in
+        // the merged app, so its onCreate never runs and Sreeb
+        // runs the same sequence through TvTownApp.initTown.
+        // Fail-open, twice over: initTown isolates each step,
+        // and this outer catch means even a linkage failure in
+        // the town package can never break Sreeb's startup —
+        // the town screens simply open unstyled/untranslated
+        // rather than the launcher dying. Deliberately LAST in
+        // onCreate: every Sreeb warm above is already done.
+        try {
+            com.nareshjagriya.tvtown.TvTownApp.initTown(this)
+        } catch (e: Throwable) {
+            DiagLog.note("tvtown init failed: ${e.javaClass.simpleName}")
+        }
     }
 
     /**

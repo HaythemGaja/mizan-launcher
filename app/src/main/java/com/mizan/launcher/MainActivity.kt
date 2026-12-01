@@ -320,6 +320,23 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             // The default must never block the first frame.
         }
+        // tvtown-merge Phase 2 (v3.24) one-shot: the first
+        // launch after the update makes Cinema the ACTIVE
+        // profile's home style (Haythem's Phase 2 decision:
+        // TV Town's Cinematic Home becomes the main home,
+        // Sreeb features wired in). Same shape as the v3.19
+        // one-shot above — the flag means a later deliberate
+        // switch to TV/Watch/Clean is never overridden, and
+        // safe mode still forces the TV render regardless
+        // (homeStyleKey).
+        try {
+            if (!prefs.cinemaDefaultApplied324) {
+                prefs.homeStyle = com.mizan.launcher.core.HomeStyle.CINEMA
+                prefs.cinemaDefaultApplied324 = true
+            }
+        } catch (e: Exception) {
+            // The default must never block the first frame.
+        }
         // v3.19: re-arm the phone-remote listener when it was
         // left enabled (App.onCreate does the same at process
         // start; start() is idempotent).
@@ -360,7 +377,49 @@ class MainActivity : Activity() {
                 if (!isFinishing && !isDestroyed) rebuild()
             }
         }
+        // tvtown-merge Phase 2: the Cinema home lives in its
+        // own host activity (ui/CinemaHomeActivity, its own
+        // task) — when the effective style is Cinema, forward
+        // there instead of building a home here. This activity
+        // stays alive beneath, so a style switch away lands
+        // back on the resume path below and builds the new
+        // home. The startup-health clear is armed exactly as
+        // a rendered home arms it: the Cinema home IS this
+        // launch's home, the survival runnable rides this
+        // activity's (living) handler, and a process that
+        // dies inside the window still counts as a death.
+        if (forwardToCinemaIfNeeded()) {
+            onStartupRenderCompleted()
+            return
+        }
         rebuild()
+    }
+
+    /**
+     * tvtown-merge Phase 2: route to the Cinema host when the
+     * EFFECTIVE style is Cinema. The effective-style rule is
+     * homeStyleKey()'s — safe mode (the prefs flag or the
+     * safe shell) forces TV, so a safe-mode launch never
+     * forwards and the safe home renders here exactly as
+     * before. Returns true when the forward started; the
+     * caller then skips its own build. Fail-open: any failure
+     * leaves this activity to build its home rather than
+     * stranding the user on nothing.
+     */
+    private fun forwardToCinemaIfNeeded(): Boolean {
+        if (!::prefs.isInitialized) return false
+        if (prefs.safeMode || safeShell) return false
+        if (!com.mizan.launcher.core.HomeStyle.isCinema(prefs.homeStyle)) return false
+        return try {
+            startActivity(
+                Intent(this, com.mizan.launcher.ui.CinemaHomeActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            )
+            true
+        } catch (e: Exception) {
+            Prefs.noteError(this, "cinemaForward", e)
+            false
+        }
     }
 
     override fun onDestroy() {
@@ -374,12 +433,28 @@ class MainActivity : Activity() {
         // v3.19: drop the live-home remote nudge (the pending
         // flag in prefs still carries the request to next build).
         com.mizan.launcher.data.RemoteRefresh.onRefresh = null
+        handler.removeCallbacksAndMessages(null)
+        stopHeroRotation()
         super.onDestroy()
     }
 
+    private var resumedOnce = false
+
     override fun onResume() {
         super.onResume()
-        if (::prefs.isInitialized) rebuild()
+        // tvtown-merge Phase 2: a resume that finds the Cinema
+        // style in force forwards instead of rebuilding — Home
+        // pressed while the Cinema host is up (its task comes
+        // forward), or returning from Settings after switching
+        // TO Cinema. When the style has moved AWAY from Cinema
+        // the host finishes itself and this resume builds the
+        // newly effective home as usual.
+        if (::prefs.isInitialized && forwardToCinemaIfNeeded()) {
+            resumedOnce = true
+            return
+        }
+        if (resumedOnce && ::prefs.isInitialized) rebuild()
+        resumedOnce = true
         // v3.19: consume a pending remote refresh (the rebuild
         // above already applied it).
         try {
@@ -4556,26 +4631,54 @@ class MainActivity : Activity() {
     // Watch's Live tab.
     // ---------------------------------------------------------------
 
-    /** One dim line of chrome: the look's name + clock (+ Guest note). No pills, no tiles. */
+    /** Clean home navigation stays accessible even while library data loads. */
     private fun buildCleanHeader(): View {
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
         val lp = LinearLayout.LayoutParams(-1, -2)
-        lp.setMargins(0, 0, 0, Ui.dp(this, com.mizan.launcher.core.Design.SPACE_M))
+        lp.setMargins(0, 0, 0, Ui.dp(this, 20))
         row.layoutParams = lp
         val name = TextView(this)
-        name.text = if (guestActive()) "Clean Tracker · Guest" else "Clean Tracker"
-        name.setTextColor(0xB3FFFFFF.toInt())
-        name.textSize = 14f
+        name.text = getString(com.mizan.launcher.R.string.app_name).uppercase(Locale.ROOT) +
+            if (guestActive()) " · GUEST" else ""
+        name.setTextColor(textColour)
+        name.textSize = 20f
         name.setTypeface(name.typeface, android.graphics.Typeface.BOLD)
-        name.letterSpacing = 0.14f
-        row.addView(name, LinearLayout.LayoutParams(-2, -2))
-        row.addView(View(this), LinearLayout.LayoutParams(0, -2, 1f))
+        name.letterSpacing = 0.12f
+        row.addView(name)
+        row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        fun action(label: String, screen: Class<out android.app.Activity>) {
+            val button = TextView(this)
+            button.text = label
+            button.contentDescription = label
+            button.textSize = 15f
+            button.setTextColor(textColour)
+            button.gravity = Gravity.CENTER
+            button.isFocusable = true
+            button.isClickable = true
+            button.minHeight = Ui.dp(this, 48)
+            button.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 10))
+            button.background = Ui.tileBackground(accent, false, 14, this)
+            Ui.focusLift(button, accent, 14)
+            button.setOnClickListener {
+                try { startActivity(Intent(this, screen)) }
+                catch (e: Exception) { Prefs.noteError(this, "cleanNavigation", e) }
+            }
+            val params = LinearLayout.LayoutParams(-2, -2)
+            params.setMargins(Ui.dp(this, 8), Ui.dp(this, 4), 0, Ui.dp(this, 4))
+            row.addView(button, params)
+        }
+        action("Apps", com.mizan.launcher.ui.AllAppsActivity::class.java)
+        action("Search", SearchActivity::class.java)
+        action("My Library", com.mizan.launcher.ui.LibraryActivity::class.java)
         val clock = TextView(this)
-        clock.text = com.mizan.launcher.core.TimeFmt.format("HH:mm", System.currentTimeMillis())
-        clock.setTextColor(0xB3FFFFFF.toInt())
-        clock.textSize = 14f
-        row.addView(clock, LinearLayout.LayoutParams(-2, -2))
+        clock.setTextColor(subColour)
+        clock.textSize = 18f
+        clock.setPadding(Ui.dp(this, 24), 0, 0, 0)
+        clockView = clock
+        clock.text = com.mizan.launcher.core.TimeFmt.format(layout.statusBar.clockPattern(), System.currentTimeMillis())
+        row.addView(clock)
         return row
     }
 
@@ -4593,6 +4696,16 @@ class MainActivity : Activity() {
         if (hero.backdrop.isNotBlank()) {
             TmdbImages.load(TmdbImages.url("w1280", hero.backdrop), art, TmdbImages.HERO_MAX_DIM)
         }
+        // Readable titles over bright photography, scaled with the band.
+        val sideShade = View(this)
+        sideShade.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(0xE6111827.toInt(), 0x80111827.toInt(), 0x10111827))
+        band.addView(sideShade, FrameLayout.LayoutParams(-1, -1))
+        val bottomShade = View(this)
+        bottomShade.background = Ui.verticalGradient(
+            intArrayOf(0x00111827, 0xD9111827.toInt()), floatArrayOf(0f, 1f))
+        band.addView(bottomShade, FrameLayout.LayoutParams(-1, -1))
+        Ui.roundClip(band, 24, this)
         // The zone's own params are LinearLayout params — re-parent
         // them to FrameLayout params, or the band measure crashes.
         val zone = buildHeroZone(hero)
@@ -4669,11 +4782,7 @@ class MainActivity : Activity() {
                         // + apps, instead of two bare sections.
                         val band = LinearLayout(this)
                         band.orientation = LinearLayout.VERTICAL
-                        val bandBg = GradientDrawable()
-                        bandBg.shape = GradientDrawable.RECTANGLE
-                        bandBg.cornerRadius = Ui.dp(this, 16).toFloat()
-                        bandBg.setColor(0x22000000.toInt())
-                        band.background = bandBg
+                        band.background = Ui.glassPanelDark(this, 24)
                         band.setPadding(
                             Ui.dp(this, 16), Ui.dp(this, 12),
                             Ui.dp(this, 16), Ui.dp(this, 12)
