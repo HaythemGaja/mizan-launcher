@@ -170,7 +170,9 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         Tmdb.Title title_;
     }
 
-    private enum Row { TOP, APPS, ACTIONS, NEW, RANDOM, SIDE, CONT, LIST, NOWP, NOTHING }   // NOTHING: the covers' page when there are none yet   // LIST: My Watchlist, under Continue   // CONT, NOWP: the neon glass look only
+    // tvtown-merge Phase 2: SUPNEXT / SMISSED are the Sreeb library shelves (Up Next / Missed) in the
+    // covers' Down sequence — they exist only when a host has pushed Sreeb cards (setSreebCards).
+    private enum Row { TOP, APPS, ACTIONS, NEW, RANDOM, SIDE, CONT, LIST, NOWP, NOTHING, SUPNEXT, MISSED }   // NOTHING: the covers' page when there are none yet   // LIST: My Watchlist, under Continue   // CONT, NOWP: the neon glass look only
 
     private static final class Action {
         final String label, kind;   // kind: play, trailer, info, open, allapps, inputs, discover
@@ -486,6 +488,11 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     // ---- data ------------------------------------------------------------------------------------
 
     private List<String> order() {
+        // tvtown-merge Phase 2: a host's dock order (the active Sreeb profile's favorites, in
+        // their saved order, then All apps) wins over the carousel while it is set. Town's own
+        // Customize edits keep writing the carousel pref underneath; the override simply
+        // supersedes it in Cinema mode.
+        if (dockOverride != null) return new ArrayList<>(dockOverride);
         String v = prefs.getString("carousel", null);
         if (v != null && !prefs.getBoolean("discover_tab", false)) {   // once: Discover moved from the carousel to a tab
             v = ("," + v + ",").replace(",discover,", ",").replaceAll("^,|,$", "");
@@ -511,7 +518,8 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             if (it != null) items.add(it);
         }
         // A TV with few of the usual apps: the row filled up with its other apps (until five), before All apps.
-        if (!prefs.contains("carousel")) {
+        // tvtown-merge Phase 2: never filled while a host dock order is set — the host's list is exact.
+        if (dockOverride == null && !prefs.contains("carousel")) {
             int apps0 = 0;
             for (Item it : items) if (it.kind != ALL_APPS && it.kind != INPUTS && it.kind != DISCOVER) apps0++;
             int at = items.size();
@@ -748,7 +756,10 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     @Nullable
     private Tmdb.Title freshCentre() {
-        return fresh.isEmpty() ? null : fresh.get(Math.max(0, Math.min(freshPos, fresh.size() - 1)));
+        // tvtown-merge Phase 2: read through feed(), so a host hero feed drives the centred
+        // title exactly as it drives the hero (without a host feed this is `fresh`, as before).
+        List<Tmdb.Title> f = feed();
+        return f.isEmpty() ? null : f.get(Math.max(0, Math.min(freshPos, f.size() - 1)));
     }
 
     /** Recomputes what the hero shows; cross-fades the text and the backdrop when it changes. */
@@ -1215,6 +1226,176 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         String poster;   // a tall cover, when known (My Watchlist); else found by name for the shelf
         long from, at;
         float frac = -1;
+        // tvtown-merge Phase 2: a card that is really a Sreeb library item (built by setSreebCards
+        // from a SreebCard). sreebKind null = a TV Town card of its own. Sreeb cards never enter the
+        // town Continue store (conts / saveConts / cont_hidden) — they are re-pushed by the host.
+        String sreebKind;   // "continue" / "upnext" / "missed" (TownLibraryBridge kinds)
+        long sreebTmdb;
+        int sreebSeason, sreebEpisode;
+    }
+
+    // ---- tvtown-merge Phase 2: the Sreeb host surface -------------------------------------------------
+    // Everything below in this block is inert unless a host activity (Sreeb's CinemaHomeActivity)
+    // opts in: with no host set, Home behaves exactly as upstream — its own dock order, its own
+    // hero feed, its own Continue store, no Sreeb shelves, no Sreeb tiles, ungated app launches.
+
+    /** A host that plays Sreeb library cards and opens Sreeb surfaces from this home. */
+    public interface SreebHost {
+        /** Play a Sreeb library card (kind: "continue" / "upnext" / "missed"), with tracker semantics. */
+        void onSreebPlay(String kind, long tmdbId, int season, int episode);
+
+        /** Open Sreeb's Library (from the Library dock tile). */
+        void onSreebLibrary();
+
+        /** Open Sreeb's Watch → Live IPTV surface (from the Live TV dock tile). */
+        void onSreebLive();
+    }
+
+    /** A host gate for app launches: the launch proceeds only when [proceed] runs. */
+    public interface LaunchGate {
+        void check(String pkg, String label, Runnable proceed);
+    }
+
+    /** One Sreeb library card, as pushed by the host (built from TownLibraryBridge rows). */
+    public static final class SreebCard {
+        public final String kind, title, line, overview, image, poster;
+        public final long tmdbId;
+        public final int season, episode;
+        public final float frac;
+
+        public SreebCard(String kind, long tmdbId, int season, int episode, String title, String line,
+                         String overview, String image, String poster, float frac) {
+            this.kind = kind;
+            this.tmdbId = tmdbId;
+            this.season = season;
+            this.episode = episode;
+            this.title = title;
+            this.line = line;
+            this.overview = overview;
+            this.image = image;
+            this.poster = poster;
+            this.frac = frac;
+        }
+    }
+
+    private SreebHost sreebHost;
+    private LaunchGate launchGate;
+    private List<Cont> sreebCont = new ArrayList<>(), sreebUpNext = new ArrayList<>(), sreebMissed = new ArrayList<>();
+    private int supAt, smiAt;          // the Sreeb shelves' own positions, like contAt / listAtW
+    private List<String> dockOverride; // the host's dock order (Sreeb favorites + "allapps"); null = Town's own
+    private List<Tmdb.Title> heroFeed; // the host's hero titles (the IPTV library); null = Town's own feed
+    private boolean sreebTiles;        // the host's Library / Live TV tiles join the dock's tile row
+
+    public void setSreebHost(SreebHost host) {
+        sreebHost = host;
+    }
+
+    public void setLaunchGate(LaunchGate gate) {
+        launchGate = gate;
+    }
+
+    /** The host's Sreeb library shelves; empty lists clear them. Replaces, never merges with, the last push. */
+    public void setSreebCards(List<SreebCard> cont, List<SreebCard> upNext, List<SreebCard> missed) {
+        sreebCont = toConts(cont);
+        sreebUpNext = toConts(upNext);
+        sreebMissed = toConts(missed);
+        supAt = Math.max(0, Math.min(supAt, sreebUpNext.size() - 1));
+        smiAt = Math.max(0, Math.min(smiAt, sreebMissed.size() - 1));
+        // A shelf that just emptied must not stay on screen.
+        if (row == Row.SUPNEXT && sreebUpNext.isEmpty()) setRow(Row.APPS);
+        if (row == Row.MISSED && sreebMissed.isEmpty()) setRow(Row.APPS);
+        invalidate();
+    }
+
+    private static List<Cont> toConts(List<SreebCard> cards) {
+        List<Cont> out = new ArrayList<>();
+        if (cards != null) for (SreebCard c : cards) {
+            Cont ct = new Cont();
+            ct.title = c.title;
+            ct.line = c.line;
+            ct.overview = c.overview == null ? "" : c.overview;
+            ct.image = c.image;
+            ct.poster = c.poster;
+            ct.frac = c.frac;
+            ct.sreebKind = c.kind;
+            ct.sreebTmdb = c.tmdbId;
+            ct.sreebSeason = c.season;
+            ct.sreebEpisode = c.episode;
+            out.add(ct);
+        }
+        return out;
+    }
+
+    /** The host's dock order (package ids / "allapps"), replacing the carousel order while set. */
+    public void setDockOrder(List<String> ids) {
+        dockOverride = ids == null ? null : new ArrayList<>(ids);
+        buildItems();
+        invalidate();
+    }
+
+    /**
+     * The host's hero feed, as IPTV bridge rows; while set and non-empty, the hero and its
+     * poster strip come from these. Rows cross as TownIptvBridge.Row (a public Sreeb type)
+     * and are converted here, inside the town package, through the same conversion Discover
+     * uses — a store item looks identical on every Town surface.
+     */
+    public void setHeroRows(List<com.mizan.launcher.data.TownIptvBridge.Row> rows) {
+        List<Tmdb.Title> out = new ArrayList<>();
+        if (rows != null) {
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (com.mizan.launcher.data.TownIptvBridge.Row r : rows) {
+                Tmdb.Title t = DiscoverActivity.toTitle(r);
+                if (t.poster() == null && t.backdropLarge() == null) continue;   // a hero needs a picture
+                if (seen.add(t.title)) out.add(t);
+            }
+        }
+        heroFeed = out;
+        invalidate();
+    }
+
+    /** Whether the dock's tile row also carries the host's Library / Live TV tiles. */
+    public void setSreebTiles(boolean on) {
+        if (sreebTiles == on) return;
+        sreebTiles = on;
+        tilesMemo = null;   // tilesOn() re-derives, its memo key carries the flag too
+        invalidate();
+    }
+
+    /** Play a Sreeb card through the host, when one is listening. */
+    private void playSreeb(Cont ct) {
+        if (sreebHost != null && ct.sreebKind != null) {
+            sreebHost.onSreebPlay(ct.sreebKind, ct.sreebTmdb, ct.sreebSeason, ct.sreebEpisode);
+        }
+    }
+
+    /**
+     * tvtown-merge Phase 2: every app launch out of this home (the dock and the All Apps
+     * grid alike) goes through here, so a host's launch gate (Sreeb's app lock) sees them
+     * all; with no gate set the launch is upstream's, unchanged.
+     */
+    private void openApp(Apps.App app, Rect from) {
+        if (app == null || listener == null) return;
+        if (launchGate != null) launchGate.check(app.pkg, app.label, () -> listener.onOpenApp(app, from));
+        else listener.onOpenApp(app, from);
+    }
+
+    /** The cards of one covers page (null for My Watchlist, which is WItems, not Conts). */
+    private List<Cont> shelfCards(Row r) {
+        switch (r) {
+            case CONT: return contRow();
+            case SUPNEXT: return sreebUpNext;
+            case MISSED: return sreebMissed;
+            default: return null;
+        }
+    }
+
+    private int shelfAt(Row r) {
+        return r == Row.SUPNEXT ? supAt : r == Row.MISSED ? smiAt : r == Row.CONT ? contAt : listAtW;
+    }
+
+    private int shelfLast(Row r) {
+        List<Cont> cards = shelfCards(r);
+        return cards == null ? 0 : Math.max(0, cards.size() - 1);
     }
 
     private List<Cont> conts = new ArrayList<>();
@@ -1436,6 +1617,12 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     private Cont contOptionsFor;
 
     private void openContDetails(Cont ct) {
+        // tvtown-merge Phase 2: a Sreeb card has no TV Town pane (its Resume / Mark watched /
+        // Remove actions belong to the town store) — OK and hold-OK alike play it via the host.
+        if (ct.sreebKind != null) {
+            playSreeb(ct);
+            return;
+        }
         contOptionsFor = ct;
         GlassSheet s = new GlassSheet(kit, ct.title == null ? "" : ct.title, WheelArt.Glyph.PLAY, "contopts", "");
         s.solo = new ContPane(ct);
@@ -1647,11 +1834,19 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     /** What the Continue row shows: everything, or the dock app's own when it has some. */
     /** Everything you're in the middle of; coming from an app on the dock, that app's titles first (nothing is left out). */
     private List<Cont> contRow() {
-        if (contApp == null) return conts;
+        // tvtown-merge Phase 2: the host's Sreeb Continue cards ride at the end of this row (they
+        // are not in `conts`, so the town store, its saving and its hiding never see them).
+        if (contApp == null) {
+            if (sreebCont.isEmpty()) return conts;
+            List<Cont> all = new ArrayList<>(conts);
+            all.addAll(sreebCont);
+            return all;
+        }
         List<Cont> out = new ArrayList<>();
         for (Cont ct : conts) if (contApp.equals(ct.pkg)) out.add(ct);
-        if (out.isEmpty()) return conts;
-        for (Cont ct : conts) if (!contApp.equals(ct.pkg)) out.add(ct);
+        if (out.isEmpty()) out.addAll(conts);
+        else for (Cont ct : conts) if (!contApp.equals(ct.pkg)) out.add(ct);
+        out.addAll(sreebCont);
         return out;
     }
 
@@ -1901,7 +2096,11 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     private List<Tmdb.Title> feed() {
         List<Tmdb.Title> out = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();   // each title once
-        for (Tmdb.Title t : fresh) if (out.size() < FEED_MAX && seen.add(t.title)) out.add(t);
+        // tvtown-merge Phase 2: a host's hero feed (Sreeb's IPTV library rows, as titles) wins
+        // over New this week while it is set — the hero, its poster strip and its Play all read
+        // this list, and Play on those titles goes through the IPTV bridge (see MainActivity).
+        List<Tmdb.Title> src = heroFeed != null && !heroFeed.isEmpty() ? heroFeed : fresh;
+        for (Tmdb.Title t : src) if (out.size() < FEED_MAX && seen.add(t.title)) out.add(t);
         return out;
     }
 
@@ -1926,9 +2125,12 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     private int[] appSlots() {
         int all = -1;
         List<Integer> l = new ArrayList<>();
+        // tvtown-merge Phase 2: with a host dock order (Sreeb favorites), more of them show —
+        // eight instead of five; the dock's cell width already shrinks to fit (dockCellW).
+        int cap = dockOverride != null ? 8 : 5;
         for (int i = 0; i < items.size(); i++) {
             if (items.get(i).kind == ALL_APPS) all = i;
-            else if (items.get(i).kind != INPUTS && items.get(i).kind != DISCOVER && l.size() < 5) l.add(i);
+            else if (items.get(i).kind != INPUTS && items.get(i).kind != DISCOVER && l.size() < cap) l.add(i);
         }
         if (all >= 0) l.add(all);
         int[] a = new int[l.size()];
@@ -1943,15 +2145,22 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     }
 
     // The four feature tiles: accent, gradient ends, border, icon colour.
+    // tvtown-merge Phase 2: two more tiles at ids 4 / 5 — Sreeb's Library and Live TV — shown
+    // only while a host turns them on (tilesOn / setSreebTiles); upstream's four are unchanged.
     private static final int[][] TILE = {
             {0xFF7546F5, 0x4D7546F5, 0x7A311B6A, 0xA6966EFF, 0xFFE4DBFF},   // Surprise Me
             {0xFF1685FF, 0x451685FF, 0x85082B64, 0xA63291FF, 0xFF59B4FF},   // My Movies
             {0xFFF03CBF, 0x47F03CBF, 0x8052144B, 0xA6F03CBF, 0xFFFF6FD2},   // My Music
-            {0xFF00D8E8, 0x4000D8E8, 0x8C063D50, 0xA600D8E8, 0xFF5CF0FF}};  // Discover
-    private static final WheelArt.Glyph[] TILE_GLYPH = {WheelArt.Glyph.DICE, WheelArt.Glyph.FILM, WheelArt.Glyph.NOTE, WheelArt.Glyph.TELESCOPE};
-    private static final int[] TILE_NEON = {0xFFB292FF, 0xFF6FB4FF, 0xFFF06BC4, 0xFF62E6D8};
+            {0xFF00D8E8, 0x4000D8E8, 0x8C063D50, 0xA600D8E8, 0xFF5CF0FF},   // Discover
+            {0xFF2BD98A, 0x452BD98A, 0x850B3D24, 0xA62BD98A, 0xFF7CF2BC},   // tvtown-merge Phase 2: Library
+            {0xFFFFB02E, 0x45FFB02E, 0x856B3A05, 0xA6FFB02E, 0xFFFFCE7A}};  // tvtown-merge Phase 2: Live TV
+    private static final WheelArt.Glyph[] TILE_GLYPH = {WheelArt.Glyph.DICE, WheelArt.Glyph.FILM, WheelArt.Glyph.NOTE, WheelArt.Glyph.TELESCOPE,
+            WheelArt.Glyph.LIST, WheelArt.Glyph.TV};   // tvtown-merge Phase 2: Library, Live TV
+    private static final int[] TILE_NEON = {0xFFB292FF, 0xFF6FB4FF, 0xFFF06BC4, 0xFF62E6D8,
+            0xFF7CF2BC, 0xFFFFCE7A};   // tvtown-merge Phase 2: Library, Live TV
     private static final String[][] TILE_TEXT = {{L10n.t("Surprise Me"), L10n.t("Random movie or music")}, {L10n.t("My Movies"), L10n.t("Your movie collection")},
-            {L10n.t("My Music"), L10n.t("Your music collection")}, {L10n.t("Discover"), L10n.t("Find something new")}};
+            {L10n.t("My Music"), L10n.t("Your music collection")}, {L10n.t("Discover"), L10n.t("Find something new")},
+            {L10n.t("Library"), L10n.t("Your tracked library")}, {L10n.t("Live TV"), L10n.t("Your IPTV channels")}};   // tvtown-merge Phase 2
 
     // ---- Home after the reference picture 5.png: the hero (the focused title's art blended into the wallpaper,
     // its words on the left, posters along the bottom right), Continue Watching and Continue Listening as glass
@@ -2653,7 +2862,8 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     private final java.util.Set<String> shelfAsked = new java.util.HashSet<>();
 
     private boolean inShelf() {
-        return row == Row.CONT || row == Row.LIST;
+        // tvtown-merge Phase 2: the Sreeb shelves are covers pages too.
+        return row == Row.CONT || row == Row.LIST || row == Row.SUPNEXT || row == Row.MISSED;
     }
 
     /** What the shelf shows for one title: its words, its picture behind, its card. */
@@ -2665,10 +2875,43 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     @Nullable
     private Shelved shelved() {
+        // tvtown-merge Phase 2: the Sreeb shelves' info panel — the card's own words and
+        // picture (no by-name art lookup: a Sreeb card's art is the title's own TMDB art),
+        // and OK plays it through the host.
+        if (row == Row.SUPNEXT || row == Row.MISSED) {
+            List<Cont> cards = row == Row.SUPNEXT ? sreebUpNext : sreebMissed;
+            if (cards.isEmpty()) return null;
+            Cont ct = cards.get(Math.max(0, Math.min(shelfAt(row), cards.size() - 1)));
+            Shelved s = new Shelved();
+            s.title = ct.title;
+            s.app = row == Row.SUPNEXT ? L10n.t("Up Next") : L10n.t("Missed");
+            s.colour = 0xFF9C84FF;
+            s.picture = ct.image;
+            s.card = ct.poster != null ? ct.poster : ct.image;
+            s.line = ct.line;
+            s.story = ct.overview;
+            s.frac = ct.frac;
+            s.hint = L10n.t("OK to play");
+            return s;
+        }
         if (row == Row.CONT) {
             List<Cont> cr = contRow();
             if (cr.isEmpty()) return null;
             Cont ct = cr.get(Math.max(0, Math.min(contAt, cr.size() - 1)));
+            // tvtown-merge Phase 2: a Sreeb Continue card gets the same direct panel.
+            if (ct.sreebKind != null) {
+                Shelved s = new Shelved();
+                s.title = ct.title;
+                s.app = L10n.t("Continue watching");
+                s.colour = 0xFF9C84FF;
+                s.picture = ct.image;
+                s.card = ct.poster != null ? ct.poster : ct.image;
+                s.line = ct.line;
+                s.story = ct.overview;
+                s.frac = ct.frac;
+                s.hint = L10n.t("OK to play");
+                return s;
+            }
             Shelved s = new Shelved();
             s.title = ct.title;
             s.app = source(ct);
@@ -3057,7 +3300,24 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     /** Down in the corner: New this week → Continue watching → My Watchlist → the dock (rows with nothing are skipped). */
     private void coverDown() {   // Continue watching → My Watchlist → the app bar (pages with nothing are skipped)
-        if (row == Row.CONT && !watchlist().isEmpty()) {
+        // tvtown-merge Phase 2: the Sreeb shelves sit between Continue and My Watchlist —
+        // Continue → Up Next → Missed → My Watchlist → the app bar; empty pages are skipped.
+        if (row == Row.CONT) {
+            if (!sreebUpNext.isEmpty()) {
+                supAt = 0;
+                setRow(Row.SUPNEXT);
+            } else coverDownFrom(Row.SUPNEXT);
+        } else if (row == Row.SUPNEXT) coverDownFrom(Row.SUPNEXT);
+        else if (row == Row.MISSED) coverDownFrom(Row.MISSED);
+        else setRow(Row.APPS);
+    }
+
+    /** tvtown-merge Phase 2: Down from a Sreeb shelf (or past one): Missed, then My Watchlist, then the app bar. */
+    private void coverDownFrom(Row from) {
+        if (from == Row.SUPNEXT && !sreebMissed.isEmpty()) {
+            smiAt = 0;
+            setRow(Row.MISSED);
+        } else if (!watchlist().isEmpty()) {
             listAtW = 0;
             setRow(Row.LIST);
         } else setRow(Row.APPS);
@@ -3067,8 +3327,16 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     private void openCovers() {
         contAt = 0;
         listAtW = 0;
-        if (!conts.isEmpty()) setRow(Row.CONT);
-        else if (!watchlist().isEmpty()) setRow(Row.LIST);
+        // tvtown-merge Phase 2: Sreeb Continue cards count toward the Continue page (they ride
+        // in contRow()), and the Sreeb shelves follow it in the Down sequence.
+        if (!conts.isEmpty() || !sreebCont.isEmpty()) setRow(Row.CONT);
+        else if (!sreebUpNext.isEmpty()) {
+            supAt = 0;
+            setRow(Row.SUPNEXT);
+        } else if (!sreebMissed.isEmpty()) {
+            smiAt = 0;
+            setRow(Row.MISSED);
+        } else if (!watchlist().isEmpty()) setRow(Row.LIST);
         else setRow(Row.NOTHING);
     }
 
@@ -3105,7 +3373,10 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         small.setShadowLayer(6 * k, 0, 2 * k, 0xCC000000);
         float base = (top - 16) * k;
         List<Row> pages = new ArrayList<>();
-        if (!conts.isEmpty()) pages.add(Row.CONT);
+        // tvtown-merge Phase 2: the page dots cover the Sreeb shelves too, in Down order.
+        if (!conts.isEmpty() || !sreebCont.isEmpty()) pages.add(Row.CONT);
+        if (!sreebUpNext.isEmpty()) pages.add(Row.SUPNEXT);
+        if (!sreebMissed.isEmpty()) pages.add(Row.MISSED);
         if (!watchlist().isEmpty()) pages.add(Row.LIST);
         if (row == Row.NOTHING) {
             c.drawText(L10n.t("Continue watching and My Watchlist"), x0 * k, base, head);
@@ -3121,11 +3392,14 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             c.restoreToCount(saved);
             return;
         }
-        boolean cont = row == Row.CONT;
-        List<Cont> cr = contRow();
+        // tvtown-merge Phase 2: one card path for every Cont page (Continue, Up Next, Missed);
+        // My Watchlist keeps its WItem path and its + Add more tile.
+        boolean cont = row != Row.LIST;
+        List<Cont> cr = shelfCards(row);
         List<WItem> wl = watchlist();
-        int n = cont ? cr.size() : wl.size(), at = cont ? contAt : listAtW;
-        String name = cont ? L10n.t("Continue watching") : L10n.t("My Watchlist");
+        int n = cont ? cr.size() : wl.size(), at = cont ? shelfAt(row) : listAtW;
+        String name = row == Row.CONT ? L10n.t("Continue watching") : row == Row.SUPNEXT ? L10n.t("Up Next")
+                : row == Row.MISSED ? L10n.t("Missed") : L10n.t("My Watchlist");
         c.drawText(name, x0 * k, base, head);
         float hx = x0 * k + head.measureText(name) + 14 * k;
         String cnt = String.valueOf(n);
@@ -3416,14 +3690,20 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         Context c = getContext();
         // tvtown-merge: the My Music tile (2) is never shown — My Music is not part of the merge.
         boolean s = Features.on(c, Features.SURPRISE), m = Features.on(c, Features.MOVIES), u = false;
-        int key = (s ? 1 : 0) | (m ? 2 : 0) | (u ? 4 : 0);
+        // tvtown-merge Phase 2: the host's Library (4) / Live TV (5) tiles, only while a host
+        // turns them on (setSreebTiles); the memo key carries the flag.
+        int key = (s ? 1 : 0) | (m ? 2 : 0) | (u ? 4 : 0) | (sreebTiles ? 8 : 0);
         if (key == tilesKey && tilesMemo != null) return tilesMemo;
-        int[] all = new int[4];
+        int[] all = new int[6];
         int n = 0;
         if (s) all[n++] = 0;
         if (m) all[n++] = 1;
         if (u) all[n++] = 2;
         all[n++] = 3;
+        if (sreebTiles) {
+            all[n++] = 4;
+            all[n++] = 5;
+        }
         tilesKey = key;
         return tilesMemo = Arrays.copyOf(all, n);
     }
@@ -4219,6 +4499,22 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
                 else if (right) listAtW = Math.min(watchlist().size(), listAtW + 1);   // past the last: + Add more
                 else if (left) listAtW = Math.max(0, listAtW - 1);
                 return true;
+            // tvtown-merge Phase 2: the Sreeb shelves move like Continue (clamp at both ends,
+            // Up back to the app bar, Down to the next covers page).
+            case SUPNEXT:
+                supAt = Math.min(supAt, shelfLast(Row.SUPNEXT));
+                if (up) setRow(Row.APPS);
+                else if (down) coverDown();
+                else if (right) supAt = Math.min(shelfLast(Row.SUPNEXT), supAt + 1);
+                else if (left) supAt = Math.max(0, supAt - 1);
+                return true;
+            case MISSED:
+                smiAt = Math.min(smiAt, shelfLast(Row.MISSED));
+                if (up) setRow(Row.APPS);
+                else if (down) coverDown();
+                else if (right) smiAt = Math.min(shelfLast(Row.MISSED), smiAt + 1);
+                else if (left) smiAt = Math.max(0, smiAt - 1);
+                return true;
             case NOTHING:
                 setRow(Row.APPS);
                 return true;
@@ -4275,10 +4571,24 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
                 if (t != null) listener.onPlay(t);
                 return true;
             case CONT:
-                if (contAt < contRow().size()) openContDetails(contRow().get(contAt));
-                else if (conts.isEmpty() && !Perms.tvListings(getContext()) && getContext() instanceof android.app.Activity)
+                // tvtown-merge Phase 2: a Sreeb Continue card plays through the host (tracker
+                // semantics); a TV Town card opens its usual details pane.
+                if (contAt < contRow().size() && contRow().get(contAt).sreebKind != null) playSreeb(contRow().get(contAt));
+                else if (contAt < contRow().size()) openContDetails(contRow().get(contAt));
+                else if (conts.isEmpty() && sreebCont.isEmpty() && !Perms.tvListings(getContext()) && getContext() instanceof android.app.Activity)
                     Perms.askTvListings((android.app.Activity) getContext(), true);
                 return true;
+            // tvtown-merge Phase 2: the Sreeb shelves play through the host.
+            case SUPNEXT: {
+                List<Cont> cards = sreebUpNext;
+                if (supAt < cards.size()) playSreeb(cards.get(supAt));
+                return true;
+            }
+            case MISSED: {
+                List<Cont> cards = sreebMissed;
+                if (smiAt < cards.size()) playSreeb(cards.get(smiAt));
+                return true;
+            }
             case NOTHING:
                 if (listener != null) listener.onDiscover();
                 return true;
@@ -4305,6 +4615,12 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
                     else listener.onMyMovies();
                 } else if (randSel == 2) {
                     openMusicApp();   // tvtown-merge: no My Music screen in the merge; the music app
+                }
+                // tvtown-merge Phase 2: the host's tiles — Sreeb's Library and Live TV.
+                else if (randSel == 4) {
+                    if (sreebHost != null) sreebHost.onSreebLibrary();
+                } else if (randSel == 5) {
+                    if (sreebHost != null) sreebHost.onSreebLive();
                 }
                 else listener.onDiscover();
                 return true;
@@ -6379,7 +6695,8 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     private void setRow(Row r) {
         if (r == row) return;
-        boolean wasCovers = row == Row.CONT || row == Row.LIST || row == Row.NOTHING, covers = r == Row.CONT || r == Row.LIST || r == Row.NOTHING;
+        // tvtown-merge Phase 2: the Sreeb shelves count as covers pages for the rise/turn-away.
+        boolean wasCovers = row == Row.CONT || row == Row.LIST || row == Row.NOTHING || row == Row.SUPNEXT || row == Row.MISSED, covers = r == Row.CONT || r == Row.LIST || r == Row.NOTHING || r == Row.SUPNEXT || r == Row.MISSED;
         if (covers && !wasCovers) shelfAt = barAt = SystemClock.uptimeMillis();   // the bar turns away, the covers rise
         else if (covers) shelfAt = SystemClock.uptimeMillis();                     // the next page of covers rises
         if (wasCovers && !covers) barAt = SystemClock.uptimeMillis();               // the bar comes back
@@ -6520,7 +6837,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             int idx = allPage * GRID_COLS * GRID_ROWS + allSel;
             if (idx < apps.size()) {
                 allAppsOpen = false;
-                listener.onOpenApp(apps.get(idx), null);
+                openApp(apps.get(idx), null);   // tvtown-merge Phase 2: through the launch gate
             }
             return;
         }
@@ -6589,7 +6906,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             case ALL_APPS: openAllApps(); return;
             case INPUTS: openInputs(); return;
             default:
-                if (it.app != null) listener.onOpenApp(it.app, centre());
+                if (it.app != null) openApp(it.app, centre());   // tvtown-merge Phase 2: through the launch gate
         }
     }
 

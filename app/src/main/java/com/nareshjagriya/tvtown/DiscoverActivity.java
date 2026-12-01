@@ -110,6 +110,37 @@ public class DiscoverActivity extends Activity {
         }
     }
 
+    /**
+     * A store item as a title: the store's own art and rating, and its store id for Play.
+     * tvtown-merge Phase 2: moved here from Page and made public — Home's hero feed and
+     * the search page build their library titles through this same conversion, so a
+     * store item looks identical on every Town surface.
+     */
+    public static Tmdb.Title toTitle(TownIptvBridge.Row r) {
+        boolean series = "series".equals(r.getKind());
+        Tmdb.Title t = new Tmdb.Title(0, series ? "tv" : "movie", r.getName(), r.getPlot(),
+                r.getYear() > 0 ? r.getYear() + "-01-01" : "", 0, parseRating(r.getRating()), null, null);
+        if (r.getImage() != null && !r.getImage().isEmpty()) {
+            t.posterUrl = r.getImage();
+            t.backdropUrl = r.getImage();
+        }
+        // Its Library key (My List / Watched on the title page): unique per store item and
+        // in the Entry-valid "jw:" shape, kind in the two letters (iv = VOD, is = series).
+        t.jwId = (series ? "is" : "iv") + r.getId();
+        t.iptvId = r.getId();
+        t.iptvKind = r.getKind();
+        return t;
+    }
+
+    private static double parseRating(String s) {
+        if (s == null) return 0;
+        try {
+            return Double.parseDouble(s.trim());
+        } catch (RuntimeException e) {
+            return 0;
+        }
+    }
+
     private static final class Page extends View {
 
         private static final String RESULTS = "results";
@@ -403,31 +434,9 @@ public class DiscoverActivity extends Activity {
             return out;
         }
 
-        /** A store item as a title: the store's own art and rating, and its store id for Play. */
-        private static Tmdb.Title toTitle(TownIptvBridge.Row r) {
-            boolean series = "series".equals(r.getKind());
-            Tmdb.Title t = new Tmdb.Title(0, series ? "tv" : "movie", r.getName(), r.getPlot(),
-                    r.getYear() > 0 ? r.getYear() + "-01-01" : "", 0, parseRating(r.getRating()), null, null);
-            if (r.getImage() != null && !r.getImage().isEmpty()) {
-                t.posterUrl = r.getImage();
-                t.backdropUrl = r.getImage();
-            }
-            // Its Library key (My List / Watched on the title page): unique per store item and
-            // in the Entry-valid "jw:" shape, kind in the two letters (iv = VOD, is = series).
-            t.jwId = (series ? "is" : "iv") + r.getId();
-            t.iptvId = r.getId();
-            t.iptvKind = r.getKind();
-            return t;
-        }
-
-        private static double parseRating(String s) {
-            if (s == null) return 0;
-            try {
-                return Double.parseDouble(s.trim());
-            } catch (RuntimeException e) {
-                return 0;
-            }
-        }
+        // tvtown-merge Phase 2: toTitle / parseRating moved to DiscoverActivity itself
+        // (below), so Home's hero feed and the search page convert store rows through
+        // this same code; the calls in this class resolve there unchanged.
 
         private void ask(Entry e, Shelf s) {
             if (s.asked || s.loader == null) return;
