@@ -159,7 +159,7 @@ class SettingsActivity : Activity() {
         const val CARD_HEADER_TAG = "cardHeader"
 
         /** Fail-open fallback for [appVersionLabel] — see its doc. */
-        const val VERSION_FALLBACK = "3.23"
+        const val VERSION_FALLBACK = "3.24"
     }
 
     /**
@@ -1611,6 +1611,12 @@ class SettingsActivity : Activity() {
         if (com.mizan.launcher.core.HomeStyle.isClean(prefs.homeStyle)) {
             content.addView(info("The Clean Tracker home uses fixed minimal chrome — these status-bar toggles don't affect it. They still apply to the TV and Watch homes."))
         }
+        // tvtown-merge Phase 2 (v3.24): the Cinema home draws TV
+        // Town's own top bar (clock, date, weather, Search) — the
+        // same note as Clean's.
+        if (com.mizan.launcher.core.HomeStyle.isCinema(prefs.homeStyle)) {
+            content.addView(info("The Cinema home (TV Town) draws its own top bar — these status-bar toggles don't affect it. They still apply to the TV and Watch homes."))
+        }
         val sb = layout.statusBar
         content.addView(toggleRow("Show status bar", sb.showBar, "Off = clean Apple-TV style, no top bar at all") { updateStatusBar { c -> c.copy(showBar = it) } })
         content.addView(toggleRow(
@@ -1693,7 +1699,7 @@ class SettingsActivity : Activity() {
         // sits next to the Home style picker it belongs to. The hero
         // is always first when shown; the other sections reorder.
         content.addView(header("Library sections"))
-        content.addView(info("Only applies when Home style is Watch. A section with nothing in it never appears, even when switched on. When Home style is TV, these toggles change nothing — use Home screen rows instead. When Home style is Clean Tracker, the fixed Hero › Up Next › Missed › For You order applies instead of these toggles."))
+        content.addView(info("Only applies when Home style is Watch. A section with nothing in it never appears, even when switched on. When Home style is TV, these toggles change nothing — use Home screen rows instead. When Home style is Clean Tracker, the fixed Hero › Up Next › Missed › For You order applies instead of these toggles. When Home style is Cinema, TV Town's own shelves (Continue › Up Next › Missed › Watchlist) apply instead — the same library data, Town's fixed order."))
         val sectionsCfg = prefs.trackerSectionsConfig()
         val ts = com.mizan.launcher.core.TrackerSections
         content.addView(toggleRow(
@@ -1741,6 +1747,19 @@ class SettingsActivity : Activity() {
         val hs = com.mizan.launcher.core.HomeStyle
         content.addView(header("Sort home sections"))
         when {
+            // tvtown-merge Phase 2 (v3.24): the Cinema home's
+            // shelves are TV Town's own fixed sequence (hero,
+            // dock, then Continue / Up Next / Missed / Watchlist
+            // on Down) — nothing to sort here either; the
+            // TV/Watch stores below are untouched, so switching
+            // back restores those homes' own order.
+            hs.isCinema(prefs.homeStyle) -> {
+                content.addView(info(
+                    "Home style: Cinema — TV Town's home has a fixed layout: the hero, " +
+                        "your favorite apps in the dock, and Continue watching, Up Next, " +
+                        "Missed and My Watchlist on Down from the dock. Nothing to sort here."
+                ))
+            }
             // v3.18: the Clean Tracker home has a fixed layout —
             // nothing to sort. The page says so instead of
             // offering controls that change nothing; the TV/Watch
@@ -2038,6 +2057,9 @@ class SettingsActivity : Activity() {
                 "Watch — your library + IPTV playback of your titles"
             com.mizan.launcher.core.HomeStyle.isClean(prefs.homeStyle) ->
                 "Clean Tracker — hero, Up Next, Missed, For You and a simple app dock, in a fixed layout"
+            // tvtown-merge Phase 2 (v3.24): the Cinema home joins the picker.
+            com.mizan.launcher.core.HomeStyle.isCinema(prefs.homeStyle) ->
+                "Cinema — TV Town's cinematic home with your Sreeb library, IPTV and favorites wired in"
             // v3.9: no IPTV label anymore — a stored "iptv"
             // profile normalizes to Watch, so the label
             // above is what it prints. IPTV lives under
@@ -2059,15 +2081,19 @@ class SettingsActivity : Activity() {
     private fun pickHomeStyle() {
         // v3.9: IPTV home style removed — picker lists TV / Watch only.
         // v3.18: Clean Tracker joins — the fixed-layout tracker look.
+        // v3.24 (tvtown-merge Phase 2): Cinema joins — TV Town's
+        // Cinematic Home as a Sreeb home style.
         val keys = listOf(
             com.mizan.launcher.core.HomeStyle.TV,
             com.mizan.launcher.core.HomeStyle.WATCH,
-            com.mizan.launcher.core.HomeStyle.CLEAN
+            com.mizan.launcher.core.HomeStyle.CLEAN,
+            com.mizan.launcher.core.HomeStyle.CINEMA
         )
         val labels = arrayOf(
             "TV — rows of apps under the hero bar",
             "Watch — your library + IPTV playback of your titles (needs an IPTV account for playback; IPTV live channels live under the Live tab)",
-            "Clean Tracker — hero, Up Next, Missed, For You and a simple app dock, in a fixed layout with no complicated settings"
+            "Clean Tracker — hero, Up Next, Missed, For You and a simple app dock, in a fixed layout with no complicated settings",
+            "Cinema — TV Town's cinematic home: an IPTV hero, your Continue / Up Next / Missed shelves and your favorite apps in its dock"
         )
         val current = keys.indexOf(prefs.homeStyle).coerceAtLeast(0)
         val builder = AlertDialog.Builder(this).setTitle("Home style")
@@ -2111,6 +2137,12 @@ class SettingsActivity : Activity() {
         if (cleanStyle) {
             content.addView(info("The Clean Tracker home uses a fixed layout — these TV rows don't affect it."))
         }
+        // tvtown-merge Phase 2 (v3.24): the Cinema home is TV
+        // Town's own fixed layout — same treatment as Clean.
+        val cinemaStyle = com.mizan.launcher.core.HomeStyle.isCinema(prefs.homeStyle)
+        if (cinemaStyle) {
+            content.addView(info("The Cinema home (TV Town) uses its own fixed layout — these TV rows don't affect it."))
+        }
         // Show the EFFECTIVE order — stored orders from older
         // versions gain the new rows at their canonical positions, and
         // the normalized order is what row options below edit.
@@ -2119,7 +2151,7 @@ class SettingsActivity : Activity() {
             layout.rowOrder.clear()
             layout.rowOrder.addAll(effectiveOrder)
         }
-        if (!cleanStyle) {
+        if (!cleanStyle && !cinemaStyle) {
             for (key in layout.rowOrder) {
                 content.addView(row(rowLabel(key), if (layout.isRowVisible(key)) "Shown — tap for options" else "Hidden — tap for options") {
                     rowOptions(key)
