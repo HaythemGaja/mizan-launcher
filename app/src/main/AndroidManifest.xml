@@ -160,6 +160,24 @@
             </intent-filter>
         </activity>
 
+        <!-- tvtown-merge Phase 2 (v3.24): the Cinema home's host (TV Town's MainActivity
+             subclassed with Sreeb wiring). Deliberately NO HOME / LAUNCHER / LEANBACK
+             intent filters — Sreeb's MainActivity above stays the only HOME entry and
+             forwards here when the effective style is Cinema. Its own taskAffinity keeps
+             MainActivity's clearTaskOnLaunch from ever finishing it, and singleTask keeps
+             exactly one host instance. -->
+        <activity
+            android:name=".ui.CinemaHomeActivity"
+            android:exported="false"
+            android:theme="@style/Theme.TvTown"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.mizan.launcher.cinema"
+            android:stateNotNeeded="true"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
+            android:screenOrientation="landscape"
+            android:windowSoftInputMode="adjustNothing|stateAlwaysHidden" />
+
         <activity
             android:name=".ui.SettingsActivity"
             android:exported="false"
