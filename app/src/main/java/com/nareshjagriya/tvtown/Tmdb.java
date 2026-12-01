@@ -85,6 +85,12 @@ final class Tmdb {
         boolean fresh, rentOrBuy;   // Certified Fresh; only to rent or buy in India
         int votes;                  // IMDb votes (JustWatch titles)
         String posterUrl;           // a full poster URL kept from before (your watched list, My Movies)
+        // tvtown-merge Phase 1: set only on titles that ARE Sreeb IPTV-library items (built by
+        // TownIptvBridge rows in Discover): the store id and kind ("vod" / "series"). Play on the
+        // title page then goes straight to the store item, no name matching. iptvId 0 = a plain
+        // TMDB title, matched by name through the bridge when played.
+        long iptvId;
+        String iptvKind;
         List<String> genreCodes = new ArrayList<>();   // JustWatch genre codes, for filters
         volatile boolean detailed;
         volatile int runtime;       // minutes

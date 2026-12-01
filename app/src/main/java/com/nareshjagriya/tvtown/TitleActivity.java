@@ -1,6 +1,7 @@
 package com.nareshjagriya.tvtown;
 
 import com.mizan.launcher.R;
+import com.mizan.launcher.data.TownIptvBridge;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
@@ -69,36 +70,9 @@ public class TitleActivity extends Activity {
         if (page != null) page.invalidate();   // what you marked may have changed elsewhere
     }
 
-    private void play(Tmdb.Title t, Services.Service s) {
-        Toast.makeText(this, getString(R.string.opening, t.title), Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            DeepLinks.Plan plan = DeepLinks.plan(this, t, s);
-            runOnUiThread(() -> {
-                if (plan.intent == null) {
-                    Toast.makeText(this, R.string.not_available, Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                if (plan.outcome == DeepLinks.Outcome.APP) {
-                    Toast.makeText(this, getString(R.string.opened_app_search, s.name, t.title), Toast.LENGTH_LONG).show();
-                } else if (plan.outcome == DeepLinks.Outcome.STORE) {
-                    Toast.makeText(this, getString(R.string.get_app_first, s.name), Toast.LENGTH_LONG).show();
-                }
-                start(plan.intent);
-            });
-        }, "open-title").start();
-    }
-
-    /** Opens the title's own page in Stremio or Nuvio. */
-    private void playIn(Tmdb.Title t, String which) {
-        Toast.makeText(this, getString(R.string.opening, t.title), Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            Intent i = OpenIn.intent(this, t, which);
-            runOnUiThread(() -> {
-                if (i == null) Toast.makeText(this, getString(R.string.not_in_app, t.title, OpenIn.name(which)), Toast.LENGTH_LONG).show();
-                else start(i);
-            });
-        }, "open-in").start();
-    }
+    // tvtown-merge Phase 1: play() and playIn() — the streaming-app and Stremio/Nuvio play
+    // paths — are gone. Play on this page resolves through Sreeb's IPTV library only
+    // (TownIptvBridge, see Page.press), per Haythem's directive.
 
     private void trailer(Tmdb.Title t) {
         new Thread(() -> {
@@ -136,7 +110,12 @@ public class TitleActivity extends Activity {
         private List<Services.Service> where = new ArrayList<>();
         private String cast = "";
         private boolean whereKnown;
-        private int row = 1, sel, app;   // row 0: the apps; row 1: the buttons
+        private int row = 1, sel, app;   // row 0: the apps (tvtown-merge Phase 1: never shown — `where` stays empty); row 1: the buttons
+        // tvtown-merge Phase 1: Play state against Sreeb's IPTV library: 0 = checking,
+        // 1 = in the library (iptvId/iptvKind say where), 2 = not in the library.
+        private int iptvState;
+        private long iptvId;
+        private String iptvKind;
         private boolean rating;
         private int ratingValue, ratingWas;
         private float rateFrom, rateTo;   // the glider: from one number to the next
@@ -152,13 +131,22 @@ public class TitleActivity extends Activity {
         }
 
         private boolean playable() {
-            return inWhich() != null || !where.isEmpty();
+            // tvtown-merge Phase 1: playable = in the IPTV library (was: streams somewhere,
+            // or opens in Stremio/Nuvio).
+            return iptvState == 1;
         }
 
         Page(TitleActivity act, Tmdb.Title t) {
             super(act);
             this.act = act;
             this.t = t;
+            // tvtown-merge Phase 1: a title that IS a library item (from Discover's IPTV
+            // rows) plays at once; a TMDB title starts at "checking" and load() matches it.
+            if (t.iptvId > 0) {
+                iptvState = 1;
+                iptvId = t.iptvId;
+                iptvKind = t.iptvKind;
+            }
             chosenIn = OpenIn.chosen(act);
             alt = OpenIn.fallback(act);
             k = act.getResources().getDisplayMetrics().widthPixels / 1920f;
@@ -193,33 +181,35 @@ public class TitleActivity extends Activity {
             if (t.logoUrl == null) t.logoUrl = Catalog.logo(ctx, t);
             t.logoDone = true;
             String names = Catalog.cast(ctx, t);
-            List<Services.Service> w = new ArrayList<>();
-            try {
-                w.addAll(Catalog.whereToWatch(ctx, t));
-            } catch (Exception ignored) {
-                // nothing known
-            }
-            // Your own apps first, the one it was found on leading.
-            List<Services.Service> sorted = new ArrayList<>();
-            if (t.service != null) sorted.add(t.service);
-            for (Services.Service s : w) if (!sorted.contains(s) && Services.installed(ctx, s.pkg)) sorted.add(s);
-            for (Services.Service s : w) if (!sorted.contains(s)) sorted.add(s);
+            // tvtown-merge Phase 1: no where-to-watch, no streaming-app row: `where` stays
+            // empty for good, and Play is decided by the IPTV library alone. TMDB still
+            // enriches (details, logo, cast above); it just no longer says where to watch.
             post(() -> {
-                where = sorted;
                 cast = names;
                 whereKnown = true;
                 story = null;
-                if (sel == B_PLAY && !playable()) sel = B_TRAILER;
                 invalidate();
             });
+            if (t.iptvId <= 0) {   // a TMDB title: match it against the library by name + year
+                TownIptvBridge.matchAsync(ctx, t.title, t.year, t.isSeries(), id -> post(() -> {
+                    if (id > 0) {
+                        iptvState = 1;
+                        iptvId = id;
+                        iptvKind = t.isSeries() ? "series" : "vod";
+                    } else iptvState = 2;
+                    invalidate();
+                }));
+            }
         }
 
         private String buttonText(int b) {
             Library.Entry e = Library.get(getContext(), t);
             switch (b) {
                 case B_PLAY:
-                    if (inWhich() != null) return L10n.t("Play in ") + OpenIn.name(inWhich());
-                    return where.isEmpty() ? (whereKnown ? L10n.t("Not streaming") : L10n.t("Finding where…")) : L10n.t("Play on ") + where.get(Math.min(app, where.size() - 1)).name;
+                    // tvtown-merge Phase 1: the IPTV library is the only Play there is.
+                    if (iptvState == 1) return L10n.t("Play");
+                    if (iptvState == 2) return L10n.t("Not in your IPTV library");
+                    return L10n.t("Checking your library…");
                 case B_TRAILER:
                     return L10n.t("Trailer");
                 case B_LIST:
@@ -237,9 +227,9 @@ public class TitleActivity extends Activity {
             return new RectF(x * k, BTN_Y * k, (x + btnW(b)) * k, (BTN_Y + BTN_H) * k);
         }
 
-        /** The one main button, in the jewel colour with an icon: Play, or Trailer when it isn't streaming anywhere. */
+        /** The one main button, in the jewel colour with an icon: Play (tvtown-merge Phase 1: always Play — when the title is not in the library, Play itself says so instead of Trailer taking its place). */
         private boolean main(int b) {
-            return playable() ? b == B_PLAY : b == B_TRAILER;
+            return b == B_PLAY;
         }
 
         private float btnW(int b) {
@@ -432,7 +422,7 @@ public class TitleActivity extends Activity {
             if (left || right) {
                 if (row == 0) app = Math.max(0, Math.min(Math.min(where.size(), 6) - 1, app + (right ? 1 : -1)));
                 else {
-                    int low = playable() ? B_PLAY : B_TRAILER;
+                    int low = B_PLAY;   // tvtown-merge Phase 1: Play is always reachable (was: skipped when not streaming)
                     sel = Math.max(low, Math.min(B_RATE, sel + (right ? 1 : -1)));
                 }
             } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
@@ -447,18 +437,21 @@ public class TitleActivity extends Activity {
         }
 
         private void press() {
-            if (row == 0) {   // play it on the chosen app
+            if (row == 0) {   // tvtown-merge Phase 1: unreachable — the apps row is never shown (`where` stays empty)
                 row = 1;
                 sel = B_PLAY;
-                act.play(t, where.get(app));
                 return;
             }
             Context ctx = getContext();
             Library.Entry en = Library.get(ctx, t);
             switch (sel) {
                 case B_PLAY:
-                    if (inWhich() != null) act.playIn(t, inWhich());
-                    else if (!where.isEmpty()) act.play(t, where.get(Math.min(app, where.size() - 1)));
+                    // tvtown-merge Phase 1: play from the IPTV library, through Sreeb's
+                    // player (TownIptvBridge → WatchPlay). No match: it says so, plainly,
+                    // and offers no streaming app instead.
+                    if (iptvState == 1) TownIptvBridge.playAsync(act, iptvKind, iptvId, () ->
+                            Toast.makeText(act, L10n.t("Not in your IPTV library"), Toast.LENGTH_LONG).show());
+                    else Toast.makeText(act, iptvState == 2 ? L10n.t("Not in your IPTV library") : L10n.t("Checking your library…"), Toast.LENGTH_LONG).show();
                     break;
                 case B_TRAILER:
                     act.trailer(t);

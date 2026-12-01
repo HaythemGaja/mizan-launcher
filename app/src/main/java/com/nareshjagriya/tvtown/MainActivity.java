@@ -347,57 +347,22 @@ public class MainActivity extends Activity implements HomeView.Listener {
     }
 
     /**
-     * A title on its service: on the service it was found on, else the first of your apps that has it (TMDB's
-     * where-to-watch for India), else the first service that has it. The deep link comes from Wikidata.
+     * tvtown-merge Phase 1: Play — every Town surface funnels here (Home's hero, Surprise
+     * Me's picks, Continue Watching) — resolves through Sreeb's IPTV library ONLY
+     * (TownIptvBridge → the standing matcher → WatchPlay → Sreeb's player), per Haythem's
+     * directive. The upstream body (the title's streaming service via DeepLinks/Wikidata,
+     * with Stremio/Nuvio as the fallback) is gone: a title with no IPTV match says
+     * "Not in your IPTV library" and offers no streaming app instead.
      */
     @Override
     public void onPlay(Tmdb.Title t) {
-        Toast.makeText(this, getString(R.string.opening, t.title), Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            String in = OpenIn.chosen(this);
-            if (!OpenIn.APPS.equals(in)) {   // Customize says Stremio or Nuvio: straight to the title's page there
-                Intent i = OpenIn.intent(this, t, in);
-                if (i != null) {
-                    handler.post(() -> open(i, null));
-                    return;
-                }
-            }
-            Services.Service s = t.service;
-            if (s == null) {
-                try {
-                    List<Services.Service> where = Catalog.whereToWatch(this, t);
-                    for (Services.Service w : where) if (Services.installed(this, w.pkg)) { s = w; break; }
-                    if (s == null && !where.isEmpty()) s = where.get(0);
-                } catch (Exception ignored) {
-                    // offline: nothing to go on
-                }
-            }
-            final Services.Service service = s;
-            DeepLinks.Plan plan = service != null ? DeepLinks.plan(this, t, service) : null;
-            handler.post(() -> {
-                if (plan == null || plan.intent == null) {
-                    String alt = OpenIn.fallback(this);   // on no streaming app: Stremio or Nuvio, when installed
-                    if (alt != null) {
-                        new Thread(() -> {
-                            Intent i = OpenIn.intent(this, t, alt);
-                            handler.post(() -> {
-                                if (i != null) open(i, null);
-                                else Toast.makeText(this, getString(R.string.not_streaming, t.title), Toast.LENGTH_LONG).show();
-                            });
-                        }, "open-in").start();
-                        return;
-                    }
-                    Toast.makeText(this, getString(R.string.not_streaming, t.title), Toast.LENGTH_LONG).show();
-                    return;
-                }
-                if (plan.outcome == DeepLinks.Outcome.APP) {
-                    Toast.makeText(this, getString(R.string.opened_app_search, service.name, t.title), Toast.LENGTH_LONG).show();
-                } else if (plan.outcome == DeepLinks.Outcome.STORE) {
-                    Toast.makeText(this, getString(R.string.get_app_first, service.name), Toast.LENGTH_LONG).show();
-                }
-                open(plan.intent, null);
-            });
-        }, "play-title").start();
+        Runnable noMatch = () ->
+                Toast.makeText(this, L10n.t("Not in your IPTV library"), Toast.LENGTH_LONG).show();
+        if (t.iptvId > 0) {   // the title IS a library item (Discover's IPTV rows): play it directly
+            com.mizan.launcher.data.TownIptvBridge.playAsync(this, t.iptvKind, t.iptvId, noMatch);
+        } else {
+            com.mizan.launcher.data.TownIptvBridge.playByNameAsync(this, t.title, t.year, t.isSeries(), noMatch);
+        }
     }
 
     @Override

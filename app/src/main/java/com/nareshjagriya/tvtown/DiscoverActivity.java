@@ -1,5 +1,7 @@
 package com.nareshjagriya.tvtown;
 
+import com.mizan.launcher.data.TownIptvBridge;
+
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -211,6 +213,29 @@ public class DiscoverActivity extends Activity {
             String code = Tmdb.languages()[lang][1];
             if (e.id.equals(RESULTS)) {
                 final String q = query;
+                // tvtown-merge Phase 1: with an IPTV library on the box, search searches the
+                // library (Sreeb's store, via TownIptvBridge) and groups Movies / Series —
+                // never the streaming apps a title was found on.
+                if (TownIptvBridge.hasData(ctx)) {
+                    net.execute(() -> {
+                        List<Shelf> rows = new ArrayList<>();
+                        for (TownIptvBridge.Shelf s : TownIptvBridge.searchShelvesBlocking(ctx, q, 40)) {
+                            Shelf sh = new Shelf(L10n.t(s.getName()), null);
+                            for (TownIptvBridge.Row r : s.getRows()) {
+                                Tmdb.Title t = toTitle(r);
+                                if (typeOk(t)) sh.items.add(t);
+                            }
+                            if (!sh.items.isEmpty()) rows.add(sh);
+                        }
+                        post(() -> {
+                            e.rows.clear();
+                            e.rows.addAll(rows);
+                            e.searched = true;
+                            loaded();
+                        });
+                    });
+                    return;
+                }
                 net.execute(() -> {
                     List<Tmdb.Title> got = new ArrayList<>();
                     try {
@@ -241,6 +266,15 @@ public class DiscoverActivity extends Activity {
                 e.rows.add(new Shelf(L10n.t("Your shows · later"), () -> ComingUp.yours(ctx, false)));
                 e.rows.add(new Shelf(L10n.t("New episodes on your apps"), () -> ComingUp.onYourApps(ctx)));
                 e.rows.add(new Shelf(L10n.t("Films coming to streaming"), () -> ComingUp.filmsSoon(ctx)));
+                return;
+            }
+            // tvtown-merge Phase 1: with an IPTV library on the box, every other kind's rows
+            // come from the library too (TownIptvBridge over Sreeb's store) — shelves of
+            // library content, never one row per streaming app, and no TMDB "because you
+            // watched" rows. COMING_UP above keeps its own calendar loaders. Without a
+            // library, the TMDB rows below stay exactly as they were.
+            if (TownIptvBridge.hasData(ctx)) {
+                buildIptv(e);
                 return;
             }
             if (e.id.equals(DiscoverKinds.NEW)) becauseYouWatched(e);
@@ -326,6 +360,73 @@ public class DiscoverActivity extends Activity {
                 }
             }
             return out;
+        }
+
+        // ---- tvtown-merge Phase 1: the IPTV library's rows -------------------------------------------
+
+        /**
+         * This kind's rows from the IPTV library: for the "for you" kinds, library shelves
+         * (the store's order, then its top rated); for a genre, one shelf per store category
+         * carrying the genre's name — or the whole library when the provider names none.
+         */
+        private void buildIptv(Entry e) {
+            Context ctx = getContext();
+            if (e.genre) {
+                List<String> names = TownIptvBridge.genreShelfNames(ctx, e.name);
+                for (String name : names) {
+                    e.rows.add(new Shelf(name, () -> {
+                        List<Tmdb.Title> out = new ArrayList<>();
+                        for (TownIptvBridge.Shelf s : TownIptvBridge.genreShelvesBlocking(ctx, e.name, 24)) {
+                            if (!s.getName().equals(name)) continue;
+                            for (TownIptvBridge.Row r : s.getRows()) {
+                                Tmdb.Title t = toTitle(r);
+                                if (typeOk(t)) out.add(t);
+                            }
+                        }
+                        return out;
+                    }));
+                }
+                if (!e.rows.isEmpty()) return;
+            }
+            e.rows.add(new Shelf(L10n.t("Movies in your library"), () -> bridgeTitles(ctx, "recent-movies")));
+            e.rows.add(new Shelf(L10n.t("Series in your library"), () -> bridgeTitles(ctx, "recent-series")));
+            e.rows.add(new Shelf(L10n.t("Top rated movies"), () -> bridgeTitles(ctx, "top-movies")));
+            e.rows.add(new Shelf(L10n.t("Top rated series"), () -> bridgeTitles(ctx, "top-series")));
+        }
+
+        private List<Tmdb.Title> bridgeTitles(Context ctx, String which) {
+            List<Tmdb.Title> out = new ArrayList<>();
+            for (TownIptvBridge.Row r : TownIptvBridge.rowsBlocking(ctx, which, 24)) {
+                Tmdb.Title t = toTitle(r);
+                if (typeOk(t) && hasPicture(t)) out.add(t);
+            }
+            return out;
+        }
+
+        /** A store item as a title: the store's own art and rating, and its store id for Play. */
+        private static Tmdb.Title toTitle(TownIptvBridge.Row r) {
+            boolean series = "series".equals(r.getKind());
+            Tmdb.Title t = new Tmdb.Title(0, series ? "tv" : "movie", r.getName(), r.getPlot(),
+                    r.getYear() > 0 ? r.getYear() + "-01-01" : "", 0, parseRating(r.getRating()), null, null);
+            if (r.getImage() != null && !r.getImage().isEmpty()) {
+                t.posterUrl = r.getImage();
+                t.backdropUrl = r.getImage();
+            }
+            // Its Library key (My List / Watched on the title page): unique per store item and
+            // in the Entry-valid "jw:" shape, kind in the two letters (iv = VOD, is = series).
+            t.jwId = (series ? "is" : "iv") + r.getId();
+            t.iptvId = r.getId();
+            t.iptvKind = r.getKind();
+            return t;
+        }
+
+        private static double parseRating(String s) {
+            if (s == null) return 0;
+            try {
+                return Double.parseDouble(s.trim());
+            } catch (RuntimeException e) {
+                return 0;
+            }
         }
 
         private void ask(Entry e, Shelf s) {

@@ -32,7 +32,7 @@ import java.util.function.Consumer;
  * package installer, which asks the viewer to confirm (the first time, Android asks to allow TV Town to install
  * apps). The update keeps every setting, as long as it is signed with the same key as the copy on the TV.
  */
-final class Updater {
+public final class Updater {   // tvtown-merge Phase 1: public (was package-private) for Sreeb's Settings
 
     // tvtown-merge: repointed from upstream (NareshJagriya/tv-town-launcher) to Sreeb's own repo —
     // the merged app must only ever offer Sreeb releases, never TV Town's.
@@ -40,8 +40,10 @@ final class Updater {
     private static final long DAY = 24 * 3600_000L;
 
     /** A newer release: its version, its APK, and what's new. */
-    static final class Release {
-        String version = "", apkUrl = "", notes = "";
+    // tvtown-merge Phase 1: Release, check and install are public so Sreeb's Settings
+    // (another package) can offer "Check for updates" — upstream only its own Home did.
+    public static final class Release {
+        public String version = "", apkUrl = "", notes = "";
     }
 
     @Nullable
@@ -55,7 +57,7 @@ final class Updater {
     }
 
     /** Asks GitHub (at most once a day unless forced); `done` gets a newer release or null, on a background thread. */
-    static void check(Context ctx, boolean force, @Nullable Consumer<Release> done) {
+    public static void check(Context ctx, boolean force, @Nullable Consumer<Release> done) {
         long last = prefs(ctx).getLong("update_checked", 0);
         if (!force && System.currentTimeMillis() - last < DAY) {
             if (available == null) available = saved(ctx);   // found earlier today: still waiting
@@ -183,7 +185,7 @@ final class Updater {
      * Downloads the release into Android's installer, which then asks the viewer to confirm. When TV Town may not
      * install apps yet, opens the switch for it instead (and returns false).
      */
-    static boolean install(Context ctx, Release r, Consumer<String> say) {
+    public static boolean install(Context ctx, Release r, Consumer<String> say) {
         if (!ctx.getPackageManager().canRequestPackageInstalls()) {
             try {
                 ctx.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.getPackageName()))
