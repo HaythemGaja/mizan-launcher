@@ -4165,9 +4165,11 @@ fun section42() {
         // Clean Tracker home style).
         // Re-pinned in v3.20 (intentional version bump 3.19/42 → 3.20/46 —
         // code 46 skips past fork v3.22's 45 so this installs over it).
-        check("v25src: the app version is 3.22 / code 48",
-            gradleSrc.contains("versionName = \"3.22\"") &&
-                gradleSrc.contains("versionCode = 48"))
+        // Re-pinned in v3.23 (intentional version bump 3.22/48 → 3.23/49 —
+        // tvtown-merge Phase 1: Town entry points + the IPTV bridge).
+        check("v25src: the app version is 3.23 / code 49",
+            gradleSrc.contains("versionName = \"3.23\"") &&
+                gradleSrc.contains("versionCode = 49"))
     }
 }
 
@@ -5139,9 +5141,11 @@ fun section50() {
         // Re-pinned in v3.17 (intentional version bump 3.16/39 → 3.17/40).
         // Re-pinned in v3.18 (intentional version bump 3.17/40 → 3.18/41).
         // Re-pinned in v3.20 (intentional version bump 3.19/42 → 3.20/46).
-        check("v31src: the version bump is 3.22 / code 48",
-            src("app/build.gradle.kts").contains("versionCode = 48") &&
-                src("app/build.gradle.kts").contains("versionName = \"3.22\""))
+        // Re-pinned in v3.23 (intentional version bump 3.22/48 → 3.23/49 —
+        // tvtown-merge Phase 1: Town entry points + the IPTV bridge).
+        check("v31src: the version bump is 3.23 / code 49",
+            src("app/build.gradle.kts").contains("versionCode = 49") &&
+                src("app/build.gradle.kts").contains("versionName = \"3.23\""))
     }
 }
 

@@ -11,8 +11,8 @@ android {
         applicationId = "com.mizan.launcher"
         minSdk = 26
         targetSdk = 34
-        versionCode = 48
-        versionName = "3.22"
+        versionCode = 49
+        versionName = "3.23"
         // tvtown-merge Phase 0: the imported TV Town code reads its TMDB key
         // from BuildConfig (its "public build" behaviour: empty here, so the
         // key the user types in Settings is what gets used — see town Keys).
