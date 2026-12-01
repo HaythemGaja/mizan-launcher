@@ -28,6 +28,13 @@ Town screens must use **Sreeb's IPTV library** as their content/playback backbon
 - No deep links into Netflix/Prime/Hotstar as the primary action anywhere in the merged Town screens; OpenIn/streaming-app rows are removed or demoted to nothing. If a title has no IPTV match, the title page says so plainly instead of offering a streaming app.
 - Implementation: a bridge from Sreeb's existing IPTV store/matcher/player (Watch/Live code) exposed to the town package. Never build a second IPTV stack, never copy the catalog.
 
+## Haythem's Phase 2 decision (2026-12-01 06:13 EST): Town home inside Sreeb
+Confirmed via options widget: **TV Town's Cinematic Home becomes the MAIN home of the merged app**, with Sreeb's features wired into it. NOT a separate TV Town fork. Implementation shape:
+- New home style stored key `cinema` (following the `clean` precedent), added alongside TV/Watch/Clean in the style picker; a one-time migration on first v3.24 launch switches the active profile's style to `cinema` so his TV lands on it; TV/Watch/Clean remain selectable in Settings. **Safe mode still forces TV style** (standing rule, do not break).
+- Host Town's HomeView from a Sreeb-side host (the Phase 1 host-activity pattern), implementing HomeView's listener contract with Sreeb bridges — do not give town MainActivity HOME/LEANBACK intent filters; Sreeb's MainActivity stays the home entry and routes to the Cinema host when the style is `cinema`.
+- Wire into Town home: hero + rows fed by TownIptvBridge (IPTV library) AND Sreeb's own Continue Watching / Up Next / Missed data (from Sreeb's library + resume stores — read-only bridges, no data copying); dock = active profile's Sreeb favorites first, then apps; entries from Town home to Sreeb Library, Watch/Live (IPTV), and Sreeb Settings; **Sreeb's app-lock gate must run before Town home launches any locked app** (reuse Sreeb's existing lock check/dialog, do not invent a second lock); Town universal search includes IPTV results via the bridge; Surprise Me reachable from Town home with bridge Play (candidate generation may stay TMDB for now — report it).
+- Anything not wired in this phase must be listed in the Phase 2 record as pending, not silently absent.
+
 ## Rules
 - Where an OUT module is load-bearing for an IN feature, keep the minimal supporting code and record it here; where an IN screen links to an OUT feature, remove that entry point only.
 - Overlaps (2/3 vs Sreeb Up Next/Library, 18 vs Sreeb TMDB discovery, 33 vs Sreeb backup): both live side by side in different homes/screens for now; no silent data mixing.
@@ -127,3 +134,189 @@ Both host activities are registered in the manifest `exported=false`, Theme.TvTo
 - Title-page Trailer (YouTube via DeepLinks) — a trailer is metadata, not a Play path; unchanged.
 
 **Open issues / not done in Phase 1:** town MainActivity (Cinematic Home) is still never launched — Phase 2 makes it a Sreeb home style, and Surprise Me / universal search become reachable surfaces then (in Phase 1 the town search pop-up is only reachable from town Home). Series play from Town always starts at S1 E1 (no tracker link from Town titles yet). The Control Center host's Sound tile opens system sound settings rather than upstream's Bluetooth-speakers page, and its Inputs tile uses a system dialog rather than HomeView's drawn list. Everything is build-verified only; D-pad reachability of the new Settings rows follows from the shared row() machinery but has not been exercised on a device.
+
+## Phase 2 record — v3.24 / vc50 (built 2026-12-01, build-verified only)
+
+**Shipped: Sreeb v3.24** (versionCode 50, `~/workspace/your_files/Sreeb-v3.24.apk`, 2,617,735 B,
+SHA-256 181a18100ef17b076b86e15dad2850d1e00cc6a0a195aaf8e1aa177d246c1273, signer cert
+ca1ba0177e4f1736cee1064e5078be384f9c2ab02dadade3cfa5843fd69122f8 — the pinned key, re-verified
+from the built APK; package com.mizan.launcher, vc50/vn "3.24" read back from the APK).
+Sim: **1273/1273 PASS** (RESULT line confirmed; baseline was 1271 — see the sim note in §6).
+Gradle build green with the spec recipe (MIZAN_KEYSTORE set, local Gradle 8.7, offline).
+**Not installed on any device; nothing here is on-device verified.** Haythem's on-TV pass is
+the live test, as with every phase.
+
+**1. The Cinema style (plumbing follows the existing machinery exactly).**
+`core/HomeStyle`: new const `CINEMA = "cinema"`, `normalize` branch, `isCinema()`, and VALUES
+gains it last — picker order TV / Watch / Clean / Cinema. Storage is the existing per-profile
+Prefs.homeStyle (key `p<profile>.home_style`, reads/writes through the codec, unchanged).
+Settings: `pickHomeStyle` lists Cinema with its own label; `homeStyleLabel` names it; the
+style-specific pages treat it like Clean (the fixed-layout pattern): Sort-sections shows a
+Cinema note instead of controls, Home-screen-rows hides the TV row list behind a note,
+Status-bar carries the "draws its own top bar" note, and the Library-sections info names
+Cinema's shelves. Switching back to TV/Watch/Clean is the same picker write as always — the
+Cinema host notices on its next resume and leaves (see §2). **One-time migration:** in
+MainActivity.onCreate, directly after the v3.19 one-shot and in the same try/catch shape —
+if the new global flag `Prefs.cinemaDefaultApplied324` (key `cinema_default_v324`, same
+store as `clean_default_v319`) is unset, the ACTIVE profile's style is set to `cinema` and
+the flag is set. A later deliberate switch is never overridden. **Safe mode:** the forward
+(§2) checks the same inputs as `homeStyleKey()` — `prefs.safeMode || safeShell` — before
+the style, so safe mode / safe shell force the TV home in MainActivity exactly as before
+and Cinema is never entered; the host also re-checks the same rule on every resume and
+finishes itself if safe mode was armed while it was up.
+
+**2. Hosting — a Sreeb-side subclass of Town's own MainActivity.**
+New `ui/CinemaHomeActivity.kt` **extends `com.nareshjagriya.tvtown.MainActivity`** and is
+registered in the manifest `exported=false`, Theme.TvTown, landscape, singleTask, its own
+`taskAffinity="com.mizan.launcher.cinema"`, **no intent filters at all**. Why this shape:
+- HomeView's `Listener` is package-private to the town code, so the only way to host
+  HomeView is through town MainActivity. Subclassing inherits its proven hosting wholesale
+  (listener surface, network/drive receivers, minute tick, updater check, focus handling)
+  instead of re-implementing — and drifting from — it. The Phase 1 host pattern (a fresh
+  Sreeb activity implementing the listener) is not available here for the same reason
+  `Apps` is package-private.
+- Sreeb's MainActivity remains the ONLY HOME entry (its filters are untouched; town
+  MainActivity's manifest entry is byte-identical to Phase 0/1 — no HOME/LEANBACK filters,
+  verified in the built APK's manifest, where CinemaHomeActivity likewise has no filter).
+  When the effective style is Cinema, MainActivity **forwards**: `forwardToCinemaIfNeeded()`
+  runs at the end of onCreate (instead of `rebuild()`) and at the head of onResume
+  (covering Home pressed while the host is up — singleTask delivers onResume — and
+  returning from Settings after switching TO Cinema). MainActivity is NOT finished: it
+  stays alive in its own task beneath, so when the host finishes (style changed away,
+  safe mode armed) the user lands back on MainActivity, whose resume builds the newly
+  effective home. The separate taskAffinity keeps MainActivity's `clearTaskOnLaunch`
+  from ever finishing the host.
+- Startup health is preserved: on the onCreate forward, MainActivity calls its own
+  `onStartupRenderCompleted()` before returning, arming the same survival clear (the
+  runnable rides the still-living MainActivity's handler; a process death inside the
+  window still counts, and two uncleared deaths still arm the safe shell — which then
+  blocks the forward, breaking any theoretical Cinema crash loop onto the TV home).
+  The survival runnable also kicks the cold chain as usual; its landing callback does
+  not rebuild MainActivity for Cinema (not a tracker-family/clean style), and the
+  library bridge kicks the warms it needs itself (§3).
+- The watcher is package-level (`WatcherService` compares package names), so the host
+  counts as Sreeb foreground; its relaunch target is MainActivity, which forwards.
+- **D-pad:** cold start lands on Town's dock row (HomeView's initial row), and the whole
+  Town graph is reachable from there — Up to the hero buttons, Up again to the top bar
+  (Search, the two chosen buttons, Customize), Right at the dock's end onto the tile row
+  (Surprise Me / My Movies / Discover / Library / Live TV), Down from the dock into the
+  covers sequence (§3), the All Apps grid from the dock's last slot. No new focus traps
+  were introduced: the new shelves mirror Continue's key handling exactly (clamp at both
+  ends, Up returns to the dock, Down advances a page).
+- **Back:** unchanged Town behaviour — `wheel.back()` unwinds Town's own overlays
+  (sheets, pickers, All Apps, info) and at the root does nothing, as a home screen's Back
+  should; it can never finish the host into a void, because MainActivity is beneath it
+  in its own task regardless.
+
+**3. Sreeb features wired into the Town home** (all town-side edits marked
+`tvtown-merge:`; every Sreeb surface is opt-in — with no host registered, HomeView and
+TvKeyboard behave exactly as upstream):
+- **Library rows — new bridge `data/TownLibraryBridge.kt`** (the only town→library door,
+  mirroring TownIptvBridge's role for IPTV). `rows()` reads the worker-warmed
+  TrackerClient memo and runs the SAME filters `MainActivity.prepareTrackerData` runs:
+  marked prune (computed, not written back — MainActivity's next build persists it, as
+  today) → filterUpNext / filterContinue → the Missed row with the marked-set +
+  pending-overlay watched predicate → poster-cache backfill → want-to-watch exclusion.
+  Caps: Continue 15 (Town's own cap), Up Next / Missed 20. `warm()` makes the same
+  guarded warmSlim/warmStore kicks prepareTrackerData makes and re-delivers on landing;
+  `kickMatches()` runs WatchPlay's visible-first recompute for the snapshot's titles
+  when the match table needs it.
+- **Shelves in Town home** (HomeView): the host pushes the bridge rows via
+  `setSreebCards(...)` on every resume and on each warm landing. Sreeb **Continue** cards
+  ride at the end of Town's Continue page (they are NOT in Town's `conts` store —
+  saveConts / cont_hidden / the town pane actions never see them; OK and hold-OK on one
+  short-circuit `openContDetails` to a play). **Up Next** and **Missed** are their own
+  shelf pages (new Rows SUPNEXT / MISSED) in the covers' Down sequence:
+  Continue → Up Next → Missed → My Watchlist → dock, empty pages skipped, with page
+  dots, count pill, info panel (`shelved()` branches: the card's own art and words, no
+  by-name art lookup, hint "OK to play") and Continue-identical key handling.
+  **Playing a Sreeb card goes through `TownLibraryBridge.play`** — MainActivity's own
+  play semantics mirrored: Continue resolves via its Up Next twin (movies via the movie
+  path), Up Next/Missed re-find the snapshot item by id + episode coordinates, then
+  WatchPlay resolve + play **WITH the auto-mark token** (`withToken = inSnapshot`), so
+  resume/mark behaviour is Sreeb's, unlike Town titles (Phase 1's bridge attaches no
+  token). Any failure fails open to the title's Details page, with the same toast the
+  Watch home shows. Town home no longer shows only Town's watched-store data.
+- **Hero:** the host feeds `HomeView.setHeroRows(...)` with TownIptvBridge rows
+  (recent-movies 10 + recent-series 10 + top-movies 6 + top-series 6, worker thread).
+  Rows cross as the bridge's public `Row` type and are converted inside the town
+  package through `DiscoverActivity.toTitle` — which was moved from the private `Page`
+  class up to DiscoverActivity and made public for exactly this (Page's own calls
+  resolve unchanged), so a store item looks identical on every Town surface. `feed()`
+  prefers the host feed while set; `freshCentre()` reads through `feed()`. Hero Play
+  is Town's existing `onPlay` funnel — bridged since Phase 1.
+- **Dock:** `setDockOrder(...)` — the ACTIVE profile's `Prefs.layout.favorites`, in
+  Sreeb's saved order, then `"allapps"`. While set, `order()` returns it verbatim
+  (Town's Customize keeps writing its carousel pref underneath; the override
+  supersedes it in Cinema mode — recorded here so the behaviour is not a surprise),
+  buildItems' fill-with-other-apps is skipped, and the glass dock's app cap rises
+  5 → 8 (the dock's cell width already shrinks to fit). Favorites for uninstalled
+  apps drop out through Town's own makeItem, as upstream. All favorites past the
+  eighth remain reachable through All Apps.
+- **App-lock gate:** every app launch out of HomeView (dock select and the All Apps
+  grid — the only two `listener.onOpenApp` call sites) now funnels through a new
+  `HomeView.openApp(...)`, which consults a host-registered `HomeView.LaunchGate`
+  first. The host's gate is Sreeb's exact funnel (the `gateLockedApp` logic):
+  RemoteProtocol.appRequiresPrompt over Prefs.lockedApps / remoteAppLockEnabled →
+  fail-open ArrowPinDialog SETUP when no pattern exists (never locks him out) →
+  unlock-grace window → ArrowPinDialog.showUnlock with stampUnlock on success and
+  the shared attempt counter. The search page's app picks (APP / IN_APP hits, and the
+  small keyboard's) pass the same gate via the `data/TownGate` holder (TvKeyboard is
+  package-private and builds its own views, so the gate is registered in the holder
+  while the host is in front, and unregistered on pause; null = upstream behaviour).
+- **Entries:** two new dock tiles (ids 4/5 in Town's tile tables — glyphs LIST / TV,
+  labels "Library" / "Live TV"), shown only while a host sets `setSreebTiles(true)`:
+  Library → Sreeb's LibraryActivity, Live TV → IptvActivity (Watch → Live's surface),
+  via `HomeView.SreebHost`. The top bar's gear (slot 3's default "settings" button)
+  is overridden in the host to open **Sreeb Settings** (Android's settings remain
+  reachable from inside Sreeb Settings and via the Wi-Fi/Bluetooth top buttons).
+  Town's own Search and Surprise Me entries are untouched.
+- **Search:** the universal search page (TvKeyboard.page) gains an **IPTV library
+  section**: in page mode, `searchOnline` also runs `TownIptvBridge.searchShelvesBlocking`
+  (cap 6) and the hits merge as their own contiguous block ahead of the TMDB streaming
+  titles (a library hit also suppresses its TMDB twin), labelled "Your IPTV library ·
+  Movie/Series · year", with their own places-row chip ("IPTV library", place 5 — the
+  places row auto-fits its font). Picking one plays it through
+  `TownIptvBridge.playAsync` by store id; a vanished item toasts "That title is no
+  longer in your IPTV library".
+- **Surprise Me:** reachable as before (dock tile + the Random pop-up); Play was
+  bridged in Phase 1. **Candidate generation remains TMDB** (`onPickTitles` /
+  `onSearch`) — stated plainly, per the Phase 1 record; only Play resolves through
+  the library.
+- **Profiles:** the dock favorites and the library shelves follow the ACTIVE Sreeb
+  profile because they read the profile-scoped Sreeb stores live on every resume.
+  **TV Town's own data is NOT separated per Sreeb profile** — Town keeps one store
+  (its Continue list, watchlist, carousel, Customize settings) shared by whoever is
+  using the TV. That is stated, not faked; making Town's store per-profile would
+  mean forking its persistence, which Phase 2 does not do.
+
+**4. Version + sim.** versionCode 50 / versionName "3.24"; SettingsActivity
+VERSION_FALLBACK bumped to "3.24" (as Phase 1 did). Sim edits, all disclosed:
+the two version-pin checks re-pinned 3.23/49 → 3.24/50 with the convention's comment
+trail; the four `HomeStyle.VALUES` inventory checks re-pinned to
+`listOf("tv", "watch", "clean", "cinema")` with "v3.24 RE-PINNED" comments — the same
+treatment v3.18 gave them when Clean joined (the checks still assert the exact list);
+and two ADDITIVE checks (the Cinema codec; a source check that the migration, the
+forward, the picker entry and the new files are wired). No other sim edits; no check
+was weakened or removed. 1271 → 1273 checks, all passing.
+
+**5. What is NOT wired yet (honest list).**
+- Surprise Me candidate generation is still TMDB (see §3) — only its Play is bridged.
+- Town's own Continue cards that resume INTO a streaming app are not app-lock gated
+  (they are content resumes, not app launches; Sreeb's own Continue cards are likewise
+  ungated in Sreeb's homes). Dock, All Apps grid and search app launches ARE gated.
+- Town's per-profile data separation does not exist (§3, Profiles).
+- The Cinema home does not render Sreeb's For You / Trending / Coming Soon — Town
+  home has no shelves for them; Discover (Phase 1) remains the Town surface for
+  discovery, fed by the IPTV library.
+- Series played from a Sreeb shelf play the exact episode the card names, with the
+  tracker token — but Town-title series play (Phase 1 bridge) still starts at S1 E1;
+  unchanged.
+- The cold chain's landing does not re-push Cinema's shelves (the bridge's own warm
+  callbacks do); a match table that lands late means an early card tap can fail open
+  to Details until the next resume re-push — same fail-open the Watch home has.
+- HomeKeyService (Town's home-button helper) remains disabled, as in Phase 0/1;
+  Sreeb's MainActivity is the HOME entry, so it is not needed.
+- Everything is build-verified only: D-pad reachability of the new shelves/tiles is
+  by construction (they mirror Continue's handling and Town's tile row), not by a
+  device pass.
