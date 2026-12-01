@@ -287,8 +287,10 @@
         </receiver>
 
         <!-- tvtown-merge Phase 0: the imported TV Town components, registered
-             DORMANT — no HOME/LEANBACK intent filters and nothing in Sreeb's UI
-             opens them yet (Phase 1 wires entry points). TV Town applied its
+             DORMANT — no HOME/LEANBACK intent filters. (Phase 1: Sreeb's Settings
+             "TV Town" category now opens Discover / My Movies / Sports / Speed Up
+             plus the two Phase 1 host activities below; town MainActivity stays
+             unlaunched until the Cinematic Home phase.) TV Town applied its
              theme app-wide; here each town activity carries it individually so
              Sreeb's own screens keep Theme.Mizan. NOT registered: TvTownApp
              (Sreeb's .App stays the Application class; the town class rides
@@ -351,6 +353,25 @@
             android:theme="@style/Theme.TvTown"
             android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
             android:screenOrientation="landscape" />
+
+        <!-- tvtown-merge Phase 1: minimal hosts for the two town features that upstream
+             live inside HomeView (not standalone activities): the Control Center card
+             and the LocalSend receive screen. Opened only from Sreeb's Settings. -->
+        <activity
+            android:name="com.nareshjagriya.tvtown.TownControlCenterActivity"
+            android:exported="false"
+            android:theme="@style/Theme.TvTown"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
+            android:screenOrientation="landscape"
+            android:windowSoftInputMode="adjustNothing|stateHidden" />
+
+        <activity
+            android:name="com.nareshjagriya.tvtown.TownLocalSendActivity"
+            android:exported="false"
+            android:theme="@style/Theme.TvTown"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
+            android:screenOrientation="landscape"
+            android:windowSoftInputMode="adjustNothing|stateHidden" />
 
         <!-- Screensaver (36): choose it in the TV's screen saver settings. -->
         <service

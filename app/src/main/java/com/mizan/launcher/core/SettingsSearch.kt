@@ -18,6 +18,7 @@ object SettingsSearch {
         Entry("nowplaying", "Now playing", "music media sessions notification access playback"),
         Entry("tracker", "Media tracker", "library shows movies tmdb watched progress episodes"),
         Entry("iptv", "IPTV", "live television playlist m3u xtream epg channels account guide"),
+        Entry("tvtown", "TV Town", "discover movies sports scorecards control center speed up cleanup localsend receive files updates town"),
         Entry("data", "Data & about", "backup export import restore safe mode diagnostics version errors reset"),
         Entry("phoneremote", "Phone remote", "pair pairing code wifi wi-fi lan network companion control mobile")
     )

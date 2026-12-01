@@ -122,6 +122,7 @@ class SettingsActivity : Activity() {
         "nowplaying" to "Now playing",
         "tracker" to "Media tracker",
         "iptv" to "IPTV",
+        "tvtown" to "TV Town",
         "data" to "Data & about",
         "phoneremote" to "Phone remote"
     )
@@ -132,7 +133,7 @@ class SettingsActivity : Activity() {
         "statusbar" to "🕐",
         "weather" to "🌦", "lockprofiles" to "🔒", "nowplaying" to "♪",
         "tracker" to "🎬",
-        "iptv" to "📺", "data" to "💾",
+        "iptv" to "📺", "tvtown" to "🏙", "data" to "💾",
         "phoneremote" to "📱"
     )
 
@@ -148,6 +149,7 @@ class SettingsActivity : Activity() {
         "tracker" to "Your shows and movies: library, TMDB, watched state",
         "nowplaying" to "What's playing in other apps, shown at home",
         "iptv" to "Your IPTV account, playlist, and catalogues",
+        "tvtown" to "Discover, movies, sports and tools from TV Town — on your IPTV library",
         "data" to "Backup, safe mode, and diagnostics",
         "phoneremote" to "Control this launcher from your phone on your Wi-Fi"
     )
@@ -157,7 +159,7 @@ class SettingsActivity : Activity() {
         const val CARD_HEADER_TAG = "cardHeader"
 
         /** Fail-open fallback for [appVersionLabel] — see its doc. */
-        const val VERSION_FALLBACK = "3.22"
+        const val VERSION_FALLBACK = "3.23"
     }
 
     /**
@@ -224,6 +226,13 @@ class SettingsActivity : Activity() {
      * page builder re-registers it when it builds the line.
      */
     private var iptvProgressView: TextView? = null
+
+    /**
+     * tvtown-merge Phase 1 (v3.23): a TV Town update found by the
+     * TV Town page's "Check for updates" row (null = none found
+     * yet this entry). The row installs it on the next tap.
+     */
+    private var townUpdate: com.nareshjagriya.tvtown.Updater.Release? = null
 
     /**
      * Ingest progress callback (v2.5): while the ingest runs, a
@@ -869,6 +878,7 @@ class SettingsActivity : Activity() {
             "nowplaying" -> buildNowPlayingDetail(content)
             "tracker" -> buildTrackerDetail(content)
             "iptv" -> buildIptvDetail(content)
+            "tvtown" -> buildTvTownDetail(content)
             "data" -> buildDataDetail(content)
             "phoneremote" -> buildPhoneRemoteDetail(content)
             else -> {
@@ -1407,6 +1417,82 @@ class SettingsActivity : Activity() {
         nav.select(idx)
         nav.enterDetail()
         rebuild()
+    }
+
+    /** tvtown-merge Phase 1: open one town screen, fail-open like every other row. */
+    private fun openTown(cls: Class<*>) {
+        try {
+            startActivity(Intent(this, cls))
+        } catch (e: Exception) {
+            failOpen("tvtown", e)
+        }
+    }
+
+    /**
+     * tvtown-merge Phase 1 (v3.23): the "TV Town" category — entry
+     * points to the merged TV Town screens. Discover, title pages
+     * and Surprise Me draw on the IPTV library and play through
+     * Sreeb's IPTV player (data/TownIptvBridge); nothing here
+     * opens a streaming app. Control Center and LocalSend live in
+     * the town package's two Phase 1 host activities (upstream
+     * they are panels inside TV Town's own Home, which Phase 2
+     * brings in as a home style).
+     */
+    private fun buildTvTownDetail(content: LinearLayout) {
+        content.addView(header("TV Town"))
+        content.addView(info(
+            "Screens from TV Town, merged into Sreeb. Discover and the title pages browse " +
+                "your IPTV library and play through Sreeb's IPTV player — not Netflix, " +
+                "Prime Video or other streaming apps."
+        ))
+        content.addView(row("Discover", "Browse your IPTV library: movies and series, top rated and genres") {
+            openTown(com.nareshjagriya.tvtown.DiscoverActivity::class.java)
+        })
+        content.addView(row("My Movies", "Films on a plugged-in drive, with posters and a film page") {
+            openTown(com.nareshjagriya.tvtown.MyMoviesActivity::class.java)
+        })
+        content.addView(row("Sports", "Live scores and full scorecards") {
+            openTown(com.nareshjagriya.tvtown.SportsActivity::class.java)
+        })
+        content.addView(row("Control Center", "Sound, inputs, sleep timer, speed test and sports in one panel") {
+            openTown(com.nareshjagriya.tvtown.TownControlCenterActivity::class.java)
+        })
+        content.addView(row("Receive files (LocalSend)", "Phones and computers send songs and videos to the TV's drive") {
+            openTown(com.nareshjagriya.tvtown.TownLocalSendActivity::class.java)
+        })
+        content.addView(row("Speed Up TV", "Switch off the TV's ad services and background bloat — one button undoes it all") {
+            openTown(com.nareshjagriya.tvtown.CleanupActivity::class.java)
+        })
+        content.addView(row(
+            "Check for updates",
+            townUpdate?.let { "Update v${it.version} available — tap to install" }
+                ?: "Looks on HaythemGaja/mizan-launcher for a newer Sreeb"
+        ) {
+            val rel = townUpdate
+            if (rel != null) {
+                try {
+                    com.nareshjagriya.tvtown.Updater.install(this, rel) { msg ->
+                        runOnUiThread { toast(msg) }
+                    }
+                } catch (e: Exception) {
+                    failOpen("tvtownUpdate", e)
+                }
+            } else {
+                toast("Checking for updates…")
+                try {
+                    com.nareshjagriya.tvtown.Updater.check(this, true) { r ->
+                        runOnUiThread {
+                            townUpdate = r
+                            if (r != null) toast("Update v${r.version} available")
+                            else toast("You're up to date")
+                            rebuild()
+                        }
+                    }
+                } catch (e: Exception) {
+                    failOpen("tvtownUpdate", e)
+                }
+            }
+        })
     }
 
     /**
