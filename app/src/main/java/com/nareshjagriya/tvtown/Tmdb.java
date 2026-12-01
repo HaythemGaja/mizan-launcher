@@ -91,6 +91,7 @@ final class Tmdb {
         // TMDB title, matched by name through the bridge when played.
         long iptvId;
         String iptvKind;
+        String iptvCategory;
         List<String> genreCodes = new ArrayList<>();   // JustWatch genre codes, for filters
         volatile boolean detailed;
         volatile int runtime;       // minutes

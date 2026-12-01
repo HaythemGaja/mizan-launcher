@@ -152,9 +152,9 @@ object RemoteProtocol {
             "status" -> statusJson(store)
             "setStyle" -> {
                 val style = body["style"].asStr()
-                if (style != "clean" && style != "tv" && style != "watch") err("bad_style")
+                if (style !in listOf("tv", "cinema", "clean", "watch")) err("bad_style")
                 else {
-                    store.style = style
+                    store.style = if (style == "tv") "tv" else "cinema"
                     statusJson(store)
                 }
             }

@@ -374,7 +374,11 @@ object RowOrder {
         "nowplaying" to "folders",
         // v2.0: Most Used sits under Recently Used; Live TV under inputs.
         "mostused" to "recents",
-        "livetv" to "inputs"
+        "livetv" to "inputs",
+        "movies" to "continue",
+        "series" to "movies",
+        "upnext" to "continue", "trendingmovies" to "upnext", "trendingtv" to "trendingmovies",
+        "foryou" to "trendingtv", "wanttowatch" to "foryou", "missed" to "wanttowatch", "schedule" to "missed"
     )
 
     fun normalize(order: List<String>): List<String> {

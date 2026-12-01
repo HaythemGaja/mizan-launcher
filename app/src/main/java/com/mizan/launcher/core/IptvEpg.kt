@@ -292,7 +292,7 @@ object IptvEpg {
      * mistake as the catalogue documents were.
      */
     fun inGuideWindow(p: Programme, nowMs: Long): Boolean =
-        p.stopMs > nowMs - 3_600_000L && p.startMs < nowMs + 24L * 3_600_000L
+        p.stopMs > nowMs - 7L * 86_400_000L && p.startMs < nowMs + 7L * 86_400_000L
 
     // ------------------------------------------------------------ short EPG (Xtream)
 

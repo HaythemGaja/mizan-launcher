@@ -22,6 +22,7 @@ import com.mizan.launcher.core.WeatherUnits
  */
 class Prefs(ctx: Context) {
 
+    private val mediaStore = ProfileMediaStore.get(ctx)
     val sp: SharedPreferences = ctx.getSharedPreferences("mizan_launcher", Context.MODE_PRIVATE)
 
     init {
@@ -129,123 +130,17 @@ class Prefs(ctx: Context) {
         get() = PrefsSafe.int(sp, k("columns"), 6).coerceIn(3, 10)
         set(v) { sp.edit().putInt(k("columns"), v.coerceIn(3, 10)).apply() }
 
-    /**
-     * Home-screen style (v1.7, extended v1.8, reworked v2.2, v3.8):
-     * "tv" (default) | "iptv" | "watch". Per profile. Reads and
-     * writes both pass through the HomeStyle codec, so a missing
-     * or garbled stored value always resolves to TV (never a
-     * crash, and old backups restore as TV). v2.2 removed the
-     * iPad style — a stored "ipad" decodes to TV; v3.8 removed
-     * the Tracker-only style — a stored "tracker" decodes to
-     * Watch (see core/HomeStyle).
-     */
+    /** New profiles use TV Town. Explicit Compact TV selections survive an upgrade. */
     var homeStyle: String
-        get() = com.mizan.launcher.core.HomeStyle.normalize(PrefsSafe.strOrNull(sp, k("home_style")))
+        get() = com.mizan.launcher.core.HomeStyle.normalize(PrefsSafe.strOrNull(sp, k("home_style")) ?: "cinema")
         set(v) {
             sp.edit().putString(k("home_style"),
                 com.mizan.launcher.core.HomeStyle.normalize(v)).apply()
         }
 
-    // ---- per-profile Tracker view state (v1.8) ----
-    /**
-     * The local marked-set for the Tracker view, encoded by
-     * core/TrackerLogic (one "tmdbId|type|season|episode|markedAt"
-     * per line). Items the user marked watched FROM THIS PROFILE are
-     * hidden optimistically until the tracker's snapshots converge
-     * (TrackerLogic.pruneMarked). Not part of backups.
-     */
-    var trackerMarked: String
-        get() = PrefsSafe.str(sp, k("tracker_marked"), "")
-        set(v) { sp.edit().putString(k("tracker_marked"), v).apply() }
-
-    /** The Tracker hero cycle position for this profile. */
-    var trackerHeroIndex: Int
-        get() = PrefsSafe.int(sp, k("tracker_hero_index"), 0)
-        set(v) { sp.edit().putInt(k("tracker_hero_index"), v).apply() }
-
-    /**
-     * v2.3: the Watch style's "add your IPTV account" hint — once
-     * dismissed it stays dismissed for this profile (the hint only
-     * ever shows while NO IPTV source is configured at all).
-     */
     var watchHintDismissed: Boolean
         get() = PrefsSafe.bool(sp, k("watch_hint_dismissed"), false)
         set(v) { sp.edit().putBoolean(k("watch_hint_dismissed"), v).apply() }
-
-    // ---- per-profile v2.0 state ----
-
-    /**
-     * Tracker-view section controls (v2.0), encoded by
-     * core/TrackerSections ("order-csv|hidden-csv"). Part of backups.
-     */
-    var trackerSections: String
-        get() = PrefsSafe.str(sp, k("tracker_sections"), "")
-        set(v) { sp.edit().putString(k("tracker_sections"), v).apply() }
-
-    fun trackerSectionsConfig(): com.mizan.launcher.core.TrackerSections.Config {
-        val cfg = com.mizan.launcher.core.TrackerSections.decode(trackerSections)
-        // v2.8 one-time order migration (core/TrackerSections.
-        // migrateOrder): a pre-v2.7 stored order had the v2.7 focus
-        // rows appended at the very end, where Haythem never saw
-        // them. The first read under v2.8 splices them into their
-        // canonical slots, persists the result, and sets the flag
-        // — later deliberate reorders (even back to the end) are
-        // the user's and are never re-migrated.
-        try {
-            if (!PrefsSafe.bool(sp, k("tracker_sections_migrated_28"), false)) {
-                val migrated = com.mizan.launcher.core.TrackerSections.migrateOrder(cfg)
-                if (migrated != cfg) trackerSections =
-                    com.mizan.launcher.core.TrackerSections.encode(migrated)
-                sp.edit().putBoolean(k("tracker_sections_migrated_28"), true).apply()
-                return migrated
-            }
-        } catch (e: Throwable) {
-            // Migration must never break a read — the raw config serves.
-            // (Throwable since v3.0: this runs on the cold-open path.)
-        }
-        return cfg
-    }
-
-    fun setTrackerSectionsConfig(c: com.mizan.launcher.core.TrackerSections.Config) {
-        trackerSections = com.mizan.launcher.core.TrackerSections.encode(c)
-    }
-
-    /**
-     * The local For You overlay (v2.0), encoded by core/TrackerLogic:
-     * titles added/dismissed from the For You row hide immediately and
-     * the entry retires once the tracker's snapshots converge. Like
-     * the marked-set, this is optimistic local state — not in backups.
-     */
-    var forYouOverlay: String
-        get() = PrefsSafe.str(sp, k("foryou_overlay"), "")
-        set(v) { sp.edit().putString(k("foryou_overlay"), v).apply() }
-
-    /**
-     * The generalized pending-actions overlay (v2.1), encoded by
-     * core/LibraryLogic: every write queued from the Library /
-     * details / TMDB-search screens (episode toggles, season marks,
-     * unwatch, add, remove, mute, movie toggles) renders instantly
-     * from here and retires part-by-part as the tracker's snapshots
-     * converge (LibraryLogic.prunePending). Like the marked-set,
-     * optimistic local state — not part of backups.
-     */
-    var pendingOverlay: String
-        get() = PrefsSafe.str(sp, k("pending_overlay"), "")
-        set(v) { sp.edit().putString(k("pending_overlay"), v).apply() }
-
-    // ---- TMDB API key (GLOBAL, v2.6) ----
-    /**
-     * An optional TMDB API key held by the LAUNCHER itself (the
-     * tracker proxy stays the primary path — its key never leaves
-     * the tracker; this one only powers data/TmdbDirect when the
-     * proxy fails, spec §26). HARD RULE, identical to the IPTV
-     * credentials below: the value lives only in this prefs file —
-     * never in the backup/export payload, diagnostics, logs or
-     * breadcrumbs; Settings shows set/not-set only.
-     */
-    var tmdbKey: String
-        get() = PrefsSafe.str(sp, "launcher_tmdb_key", "")
-        set(v) { sp.edit().putString("launcher_tmdb_key", v).apply() }
 
     // ---- IPTV account (GLOBAL, v2.2) ----
     /**
@@ -261,19 +156,19 @@ class Prefs(ctx: Context) {
      */
     var iptvServer: String
         get() = PrefsSafe.str(sp, "iptv_server", "")
-        set(v) { sp.edit().putString("iptv_server", v).apply() }
+        set(v) { preserveLegacyMedia(); sp.edit().putString("iptv_server", v).apply() }
 
     var iptvUser: String
         get() = PrefsSafe.str(sp, "iptv_user", "")
-        set(v) { sp.edit().putString("iptv_user", v).apply() }
+        set(v) { preserveLegacyMedia(); sp.edit().putString("iptv_user", v).apply() }
 
     var iptvPass: String
         get() = PrefsSafe.str(sp, "iptv_pass", "")
-        set(v) { sp.edit().putString("iptv_pass", v).apply() }
+        set(v) { preserveLegacyMedia(); sp.edit().putString("iptv_pass", v).apply() }
 
     var iptvM3uUrl: String
         get() = PrefsSafe.str(sp, "iptv_m3u_url", "")
-        set(v) { sp.edit().putString("iptv_m3u_url", v).apply() }
+        set(v) { preserveLegacyMedia(); sp.edit().putString("iptv_m3u_url", v).apply() }
 
     var iptvEpgUrl: String
         get() = PrefsSafe.str(sp, "iptv_epg_url", "")
@@ -289,10 +184,30 @@ class Prefs(ctx: Context) {
 
     /** Remove every IPTV source value (Settings › IPTV › Clear). Prefs only — nothing else stores them. */
     fun clearIptvAccount() {
+        preserveLegacyMedia()
         sp.edit()
             .remove("iptv_server").remove("iptv_user").remove("iptv_pass")
             .remove("iptv_m3u_url").remove("iptv_epg_url")
             .apply()
+    }
+
+    /** Changing the guide or Xtream password keeps the same viewing library. */
+    internal fun mediaFeed(): String {
+        val account = iptvAccount()
+        val playlist = iptvM3uUrl.trim()
+        if (!account.isConfigured && playlist.isEmpty()) return ""
+        val values = listOf(account.server, account.user, playlist)
+        val identity = values.joinToString("") { "${it.length}:$it" }
+        val bytes = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+        return android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
+    }
+
+    private fun preserveLegacyMedia() {
+        val feed = mediaFeed()
+        if (feed.isEmpty()) return
+        for (profile in profileSet) for (kind in listOf("iptv_favorites","iptv_resume")) {
+            if (sp.contains("p$profile.$kind")) mediaStore.readScoped(profile,feed,kind,sp)
+        }
     }
 
     // ---- per-profile IPTV state (v2.2) ----
@@ -302,11 +217,11 @@ class Prefs(ctx: Context) {
      * part of backups (entries can carry stream URLs).
      */
     var iptvFavorites: String
-        get() = PrefsSafe.str(sp, k("iptv_favorites"), "")
-        set(v) { sp.edit().putString(k("iptv_favorites"), v).apply() }
+        get() = mediaStore.readScoped(currentProfile, mediaFeed(), "iptv_favorites", sp)
+        set(v) { mediaStore.writeScoped(currentProfile, mediaFeed(), "iptv_favorites", v, sp) }
 
     fun iptvFavoriteList(): List<com.mizan.launcher.core.IptvLogic.FavEntry> =
-        com.mizan.launcher.core.IptvLogic.decodeFavorites(iptvFavorites)
+        com.mizan.launcher.core.IptvLogic.decodeFavorites(iptvFavorites).map { com.mizan.launcher.core.PlaylistEntry.upgradeFavorite(it) }.distinctBy { it.key }
 
     fun setIptvFavoriteList(list: List<com.mizan.launcher.core.IptvLogic.FavEntry>) {
         iptvFavorites = com.mizan.launcher.core.IptvLogic.encodeFavorites(list)
@@ -314,8 +229,8 @@ class Prefs(ctx: Context) {
 
     /** IPTV resume positions, encoded by core/IptvLogic. Per profile, not in backups. */
     var iptvResume: String
-        get() = PrefsSafe.str(sp, k("iptv_resume"), "")
-        set(v) { sp.edit().putString(k("iptv_resume"), v).apply() }
+        get() = mediaStore.readScoped(currentProfile, mediaFeed(), "iptv_resume", sp)
+        set(v) { mediaStore.writeScoped(currentProfile, mediaFeed(), "iptv_resume", v, sp) }
 
     fun iptvResumeList(): List<com.mizan.launcher.core.IptvLogic.ResumeEntry> =
         com.mizan.launcher.core.IptvLogic.decodeResume(iptvResume)
@@ -538,6 +453,7 @@ class Prefs(ctx: Context) {
             ?: return false
         try {
             val editor = sp.edit()
+            mediaStore.reset(target)
             for (key in com.mizan.launcher.core.ProfileSet.keysForProfile(sp.all.keys, target)) {
                 editor.remove(key)
             }
@@ -578,6 +494,7 @@ class Prefs(ctx: Context) {
         if (target !in profileSet) return false
         try {
             val editor = sp.edit()
+            mediaStore.reset(target)
             for (key in com.mizan.launcher.core.ProfileSet.keysForProfile(sp.all.keys, target)) {
                 editor.remove(key)
             }

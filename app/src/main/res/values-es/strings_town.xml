@@ -316,4 +316,5 @@
     <string name="setup_todo">Activar</string>
     <string name="setup_playing_hint">Activa \"TV Town Launcher\" en la lista y pulsa Atrás</string>
     <string name="setup_playing_manual">Ajustes → Apps → Acceso especial de apps → Acceso a notificaciones → TV Town Launcher</string>
+    <string name="sreeb_settings">Ajustes de Sreeb</string>
 </resources>

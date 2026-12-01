@@ -481,6 +481,8 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         return v + Math.signum(target - v) * Math.min(Math.abs(target - v), by);
     }
 
+    public boolean hasOpenLayer() { return !noOverlay() || ControlCenter.isOpen() || TvKeyboard.isOpen(); }
+
     private boolean noOverlay() {
         return sheet == null && picker == null && !allAppsOpen && info == null && inputs == null && listAll == 0;
     }
@@ -559,6 +561,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     /** Loads each item's featured title or video, and New this week. force: reload even fresh data. */
     void refresh(boolean force) {
+        if (sreebHost != null || getContext() instanceof com.mizan.launcher.ui.CinemaHomeActivity) return;
         long now = System.currentTimeMillis();
         if (!freshLoading && (force || fresh.isEmpty() || now - freshLoadedAt > 3 * 3600_000L)) {
             freshLoading = true;
@@ -702,6 +705,12 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     /** My Watchlist (what you saved with + My List), latest first. */
     private List<Tmdb.Title> fromWatchlist() {
+        if (sreebHost != null) {
+            List<Tmdb.Title> saved = new ArrayList<>();
+            for (com.mizan.launcher.data.TownIptvBridge.Row r :
+                    com.mizan.launcher.data.TownIptvBridge.favorites(getContext())) saved.add(DiscoverActivity.toTitle(r));
+            return saved;
+        }
         List<Library.Entry> want = new ArrayList<>();
         for (Library.Entry e : Library.all(getContext())) if (e.status == Library.WANT && e.tmdbId > 0) want.add(e);
         java.util.Collections.sort(want, (a, b) -> Long.compare(b.time, a.time));
@@ -1249,6 +1258,9 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
         /** Open Sreeb's Watch → Live IPTV surface (from the Live TV dock tile). */
         void onSreebLive();
+        void onSreebBrowse(String tab);
+
+        void onSreebSettings();
     }
 
     /** A host gate for app launches: the launch proceeds only when [proceed] runs. */
@@ -1302,7 +1314,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         supAt = Math.max(0, Math.min(supAt, sreebUpNext.size() - 1));
         smiAt = Math.max(0, Math.min(smiAt, sreebMissed.size() - 1));
         // A shelf that just emptied must not stay on screen.
-        if (row == Row.SUPNEXT && sreebUpNext.isEmpty()) setRow(Row.APPS);
+        if (row == Row.SUPNEXT && sreebUpNext.isEmpty() && iptvPages.isEmpty()) setRow(Row.APPS);
         if (row == Row.MISSED && sreebMissed.isEmpty()) setRow(Row.APPS);
         invalidate();
     }
@@ -1326,6 +1338,41 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         return out;
     }
 
+    private final List<String> iptvPageNames = new ArrayList<>();
+    private final List<List<Cont>> iptvPages = new ArrayList<>();
+    private int iptvPage;
+
+    public void setIptvShelves(Map<String,List<SreebCard>> shelves) {
+        String previous = iptvPage < iptvPageNames.size() ? iptvPageNames.get(iptvPage) : "";
+        iptvPages.clear();
+        iptvPageNames.clear();
+        for (Map.Entry<String,List<SreebCard>> entry : shelves.entrySet()) {
+            if (entry.getValue().isEmpty()) continue;
+            iptvPageNames.add(entry.getKey());
+            iptvPages.add(toConts(entry.getValue()));
+        }
+        iptvPage = Math.max(0,iptvPageNames.indexOf(previous));
+        if (row == Row.SUPNEXT && !iptvPages.isEmpty()) {
+            sreebUpNext = iptvPages.get(iptvPage);
+            supAt = Math.min(supAt,sreebUpNext.size()-1);
+        } else if (row == Row.SUPNEXT) setRow(Row.APPS);
+        invalidate();
+    }
+
+    private String iptvPageName() {
+        return iptvPageNames.isEmpty() ? L10n.t("Up Next") : iptvPageNames.get(iptvPage);
+    }
+
+    private void openIptvPage(int page) {
+        if (iptvPages.isEmpty()) { setRow(Row.NOTHING); return; }
+        if (page < 0 || page >= iptvPages.size()) { setRow(Row.APPS); return; }
+        iptvPage = page;
+        sreebUpNext = iptvPages.get(page);
+        supAt = 0;
+        setRow(Row.SUPNEXT);
+        invalidate();
+    }
+
     /** The host's dock order (package ids / "allapps"), replacing the carousel order while set. */
     public void setDockOrder(List<String> ids) {
         dockOverride = ids == null ? null : new ArrayList<>(ids);
@@ -1345,12 +1392,12 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             java.util.Set<String> seen = new java.util.HashSet<>();
             for (com.mizan.launcher.data.TownIptvBridge.Row r : rows) {
                 Tmdb.Title t = DiscoverActivity.toTitle(r);
-                if (t.poster() == null && t.backdropLarge() == null) continue;   // a hero needs a picture
+
                 if (seen.add(t.title)) out.add(t);
             }
         }
         heroFeed = out;
-        invalidate();
+        showFresh(out);
     }
 
     /** Whether the dock's tile row also carries the host's Library / Live TV tiles. */
@@ -1442,6 +1489,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     /** Looks for the films to continue (off the main thread; the drive's list takes a fraction of a second). */
     void findContinue() {
+        if (sreebHost != null || getContext() instanceof com.mizan.launcher.ui.CinemaHomeActivity) return;
         loadConts();   // last time's list at once
         if (contLooking) {   // e.g. the drive mounted during the scan at start-up: look again when it ends
             contAgain = true;
@@ -1834,6 +1882,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     /** What the Continue row shows: everything, or the dock app's own when it has some. */
     /** Everything you're in the middle of; coming from an app on the dock, that app's titles first (nothing is left out). */
     private List<Cont> contRow() {
+        if (sreebHost != null) return sreebCont;
         // tvtown-merge Phase 2: the host's Sreeb Continue cards ride at the end of this row (they
         // are not in `conts`, so the town store, its saving and its hiding never see them).
         if (contApp == null) {
@@ -2099,7 +2148,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         // tvtown-merge Phase 2: a host's hero feed (Sreeb's IPTV library rows, as titles) wins
         // over New this week while it is set — the hero, its poster strip and its Play all read
         // this list, and Play on those titles goes through the IPTV bridge (see MainActivity).
-        List<Tmdb.Title> src = heroFeed != null && !heroFeed.isEmpty() ? heroFeed : fresh;
+        List<Tmdb.Title> src = sreebHost != null ? (heroFeed != null ? heroFeed : java.util.Collections.emptyList()) : fresh;
         for (Tmdb.Title t : src) if (out.size() < FEED_MAX && seen.add(t.title)) out.add(t);
         return out;
     }
@@ -2160,7 +2209,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             0xFF7CF2BC, 0xFFFFCE7A};   // tvtown-merge Phase 2: Library, Live TV
     private static final String[][] TILE_TEXT = {{L10n.t("Surprise Me"), L10n.t("Random movie or music")}, {L10n.t("My Movies"), L10n.t("Your movie collection")},
             {L10n.t("My Music"), L10n.t("Your music collection")}, {L10n.t("Discover"), L10n.t("Find something new")},
-            {L10n.t("Library"), L10n.t("Your tracked library")}, {L10n.t("Live TV"), L10n.t("Your IPTV channels")}};   // tvtown-merge Phase 2
+            {L10n.t("Library"), L10n.t("Your IPTV favorites")}, {L10n.t("Live TV"), L10n.t("Your IPTV channels")}};   // tvtown-merge Phase 2
 
     // ---- Home after the reference picture 5.png: the hero (the focused title's art blended into the wallpaper,
     // its words on the left, posters along the bottom right), Continue Watching and Continue Listening as glass
@@ -2378,6 +2427,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     /** What the label over a title may honestly say. */
     private static String newLabel(Tmdb.Title t) {
+        if (t.iptvId>0) return L10n.t("Your IPTV library");
         String src = topSource(TvTownApp.context());
         if (!src.equals("new") && !src.equals("random")) return topSourceName(src);
         if (src.equals("random")) return L10n.t("Picked for you");
@@ -2775,6 +2825,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             out.add(w);
             if (e.title != null) have.add(e.title.trim().toLowerCase(Locale.ROOT));
         }
+        if (sreebHost != null) return out;
         java.util.Set<String> gone = prefs.getStringSet("wl_hidden", java.util.Collections.emptySet());
         for (Cont ct : appSaved) {
             if (ct.title == null || gone.contains(ct.title.trim().toLowerCase(Locale.ROOT)) || !have.add(ct.title.trim().toLowerCase(Locale.ROOT))) continue;
@@ -2884,7 +2935,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             Cont ct = cards.get(Math.max(0, Math.min(shelfAt(row), cards.size() - 1)));
             Shelved s = new Shelved();
             s.title = ct.title;
-            s.app = row == Row.SUPNEXT ? L10n.t("Up Next") : L10n.t("Missed");
+            s.app = row == Row.SUPNEXT ? iptvPageName() : L10n.t("Missed");
             s.colour = 0xFF9C84FF;
             s.picture = ct.image;
             s.card = ct.poster != null ? ct.poster : ct.image;
@@ -3091,19 +3142,6 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
                 // the next name, or JustWatch
             }
         }
-        for (String n : tries) {   // JustWatch knows the streaming apps' own names
-            try {
-                String want = SearchMatch.plain(n);
-                for (JustWatch.Title j : JustWatch.search(n, null, 0, 6)) {
-                    String its = SearchMatch.plain(j.title);
-                    if (!its.equals(want) && sharedWords(its, want) < 0.75f) continue;
-                    if (j.poster == null && j.backdrop == null) continue;
-                    return new String[]{j.backdrop, j.description == null ? "" : j.description, j.poster};
-                }
-            } catch (Exception ignored) {
-                // no cover: the card is drawn in the app's colours
-            }
-        }
         return null;
     }
 
@@ -3302,6 +3340,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     private void coverDown() {   // Continue watching → My Watchlist → the app bar (pages with nothing are skipped)
         // tvtown-merge Phase 2: the Sreeb shelves sit between Continue and My Watchlist —
         // Continue → Up Next → Missed → My Watchlist → the app bar; empty pages are skipped.
+        if (sreebHost != null && !iptvPages.isEmpty()) { openIptvPage(row == Row.SUPNEXT ? iptvPage + 1 : 0); return; }
         if (row == Row.CONT) {
             if (!sreebUpNext.isEmpty()) {
                 supAt = 0;
@@ -3325,6 +3364,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     /** Down from the app bar: the first page of covers there is, or the "nothing yet" page. */
     private void openCovers() {
+        if (sreebHost != null) { openIptvPage(0); return; }
         contAt = 0;
         listAtW = 0;
         // tvtown-merge Phase 2: Sreeb Continue cards count toward the Continue page (they ride
@@ -3398,7 +3438,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         List<Cont> cr = shelfCards(row);
         List<WItem> wl = watchlist();
         int n = cont ? cr.size() : wl.size(), at = cont ? shelfAt(row) : listAtW;
-        String name = row == Row.CONT ? L10n.t("Continue watching") : row == Row.SUPNEXT ? L10n.t("Up Next")
+        String name = row == Row.CONT ? L10n.t("Continue watching") : row == Row.SUPNEXT ? iptvPageName()
                 : row == Row.MISSED ? L10n.t("Missed") : L10n.t("My Watchlist");
         c.drawText(name, x0 * k, base, head);
         float hx = x0 * k + head.measureText(name) + 14 * k;
@@ -3410,9 +3450,11 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         c.drawRoundRect(pillN, 15.5f * k, 15.5f * k, gFill);
         c.drawText(cnt, pillN.left + 12 * k, base - 3 * k, cp);
         float dx = pillN.right + 16 * k;
-        for (Row pg : pages) {   // which page of covers this is
-            gFill.setColor(pg == row ? Color.WHITE : 0x66FFFFFF);
-            float w = pg == row ? 22 * k : 9 * k;
+        boolean libraryPages = row == Row.SUPNEXT && sreebHost != null;
+        for (int i=0; i<(libraryPages ? iptvPages.size() : pages.size()); i++) {
+            boolean selected = libraryPages ? i == iptvPage : pages.get(i) == row;
+            gFill.setColor(selected ? Color.WHITE : 0x66FFFFFF);
+            float w = selected ? 22 * k : 9 * k;
             c.drawRoundRect(dx, base - 15 * k, dx + w, base - 6 * k, 4.5f * k, 4.5f * k, gFill);
             dx += w + 6 * k;
         }
@@ -3697,8 +3739,8 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         int[] all = new int[6];
         int n = 0;
         if (s) all[n++] = 0;
-        if (m) all[n++] = 1;
-        if (u) all[n++] = 2;
+        if (m || sreebTiles) all[n++] = 1;
+        if (u || sreebTiles) all[n++] = 2;
         all[n++] = 3;
         if (sreebTiles) {
             all[n++] = 4;
@@ -3777,10 +3819,10 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     // tvtown-merge: "phone" (the phone remote pop-up) is not offered — the phone remote is not part of the merge.
     static final String[] TOP_CHOICES = {"inputs", "settings", "bluetooth", "wifi", "screensaver", "memory", "control", "sports"};
 
-    static String topName(String id) {
+    private String topName(String id) {
         switch (id) {
             case "inputs": return L10n.t("Inputs");
-            case "settings": return L10n.t("TV settings");
+            case "settings": return sreebHost == null ? L10n.t("TV settings") : getContext().getString(R.string.sreeb_settings);
             case "phone": return L10n.t("Phone remote");
             case "bluetooth": return L10n.t("Bluetooth");
             case "wifi": return L10n.t("Wi-Fi");
@@ -3815,7 +3857,10 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         Context c = getContext();
         switch (id) {
             case "inputs": openInputs(); break;
-            case "settings": listener.onSystemSettings(); break;
+            case "settings":
+                if (sreebHost != null) sreebHost.onSreebSettings();
+                else listener.onSystemSettings();
+                break;
 
             case "bluetooth": openBluetooth(null); invalidate(); break;
             case "wifi":
@@ -3882,7 +3927,13 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         float x = 80 * k, wide = (Frost.lighter ? 700 : 960) * k;
         boolean on = live && row == Row.ACTIONS;
         if (t == null) {
-            if (!Tmdb.available()) {   // no key and no list: say what it brings, and the button adds it
+            if (sreebHost != null) {
+                hTitle.setTextSize(64*k);
+                c.drawText(fit(L10n.t("Your IPTV library"),hTitle,wide),x,650*k,hTitle);
+                hTitle.setTextSize(88*k);
+                c.drawText(fit(L10n.t("Add or refresh your IPTV source to see movies, shows and channels."),hOver,wide),x,712*k,hOver);
+                heroButton(c,gr(80,812,320,72),L10n.t("IPTV settings"),0,true,on);
+            } else if (!Tmdb.available()) {   // no key and no list: say what it brings, and the button adds it
                 hTitle.setTextSize(64 * k);
                 c.drawText(fit(L10n.t("See what's new on your apps"), hTitle, wide), x, 650 * k, hTitle);
                 hTitle.setTextSize(88 * k);
@@ -4056,7 +4107,14 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         if (now - myListAt > 5000) {
             myListAt = now;
             List<Library.Entry> l = new ArrayList<>();
-            for (Library.Entry e : Library.all(getContext())) if (e.status == Library.WANT) l.add(e);
+            if (sreebHost != null) {
+                for (com.mizan.launcher.data.TownIptvBridge.Row r : com.mizan.launcher.data.TownIptvBridge.favorites(getContext())) {
+                    Library.Entry e = new Library.Entry();
+                    e.key = "iptv|"+r.getKind()+"|"+r.getId(); e.title = r.getName(); e.poster = r.getImage();
+                    e.type = "series".equals(r.getKind()) ? "tv" : "movie"; e.status = Library.WANT;
+                    l.add(e);
+                }
+            } else for (Library.Entry e : Library.all(getContext())) if (e.status == Library.WANT) l.add(e);
             myList = l;
         }
         return myList;
@@ -4064,6 +4122,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     /** My Watchlist's See all: every title as a card, by where it was saved, with Remove titles. */
     private void openMyList() {
+        if (sreebHost != null) { sreebHost.onSreebLibrary(); return; }
         openList(3, 0);
         wlEdit = false;
         wlOnEdit = false;
@@ -4075,7 +4134,11 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     /** Off the watchlist: TV Town's own titles lose Want to Watch; an app's are hidden here (the app keeps its own list). */
     private void wlRemove(WItem w) {
         if (w.entry != null) {
-            Library.setStatus(getContext(), MustWatchView.fromEntry(w.entry), Library.NONE);
+            Tmdb.Title title = Library.fromEntry(w.entry);
+            if (sreebHost != null && title.iptvId > 0) {
+                com.mizan.launcher.data.TownIptvBridge.toggleFavorite((android.app.Activity)getContext(),title.iptvKind,title.iptvId,
+                        () -> { myListAt = 0; invalidate(); });
+            } else Library.setStatus(getContext(), title, Library.NONE);
             myListAt = 0;
         } else if (w.app != null && w.app.title != null) {
             java.util.Set<String> gone = new java.util.HashSet<>(prefs.getStringSet("wl_hidden", java.util.Collections.emptySet()));
@@ -4145,7 +4208,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             return;
         }
         listAll = 0;
-        if (w.entry != null) TitleActivity.open(getContext(), MustWatchView.fromEntry(w.entry));
+        if (w.entry != null) TitleActivity.open(getContext(), Library.fromEntry(w.entry));
         else openContinue(w.app);
     }
 
@@ -4344,8 +4407,8 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             boolean f = live && row == Row.RANDOM && randSel == i;
             c.save();
             if (f) c.scale(FOCUS_SCALE, FOCUS_SCALE, r.centerX(), r.centerY());
-            String name = i == 1 && noFilms() ? L10n.t("My List") : i == 2 && noSongs() && !driveIn ? L10n.t("Music") : TILE_TEXT[i][0];
-            icon(c, TILE_GLYPH[i], 50, r.centerX(), r.top + 52 * k, 255);
+            String name = sreebHost != null && i == 1 ? L10n.t("Movies") : sreebHost != null && i == 2 ? L10n.t("TV shows") : i == 1 && noFilms() ? L10n.t("My List") : i == 2 && noSongs() && !driveIn ? L10n.t("Music") : TILE_TEXT[i][0];
+            icon(c, sreebHost != null && i == 2 ? WheelArt.Glyph.TV : TILE_GLYPH[i], 50, r.centerX(), r.top + 52 * k, 255);
             String label = fit(name, hAppName, r.width() - 16 * k);
             c.drawText(label, r.centerX() - hAppName.measureText(label) / 2, r.top + 108 * k, hAppName);
             c.restore();
@@ -4503,7 +4566,8 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
             // Up back to the app bar, Down to the next covers page).
             case SUPNEXT:
                 supAt = Math.min(supAt, shelfLast(Row.SUPNEXT));
-                if (up) setRow(Row.APPS);
+                if (up && sreebHost != null) openIptvPage(iptvPage-1);
+                else if (up) setRow(Row.APPS);
                 else if (down) coverDown();
                 else if (right) supAt = Math.min(shelfLast(Row.SUPNEXT), supAt + 1);
                 else if (left) supAt = Math.max(0, supAt - 1);
@@ -4565,7 +4629,8 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
                 if (t != null) {
                     if (actSel == 0) listener.onPlay(t);
                     else openInfo(t);
-                } else if (!Tmdb.available()) openKeySetup();
+                } else if (sreebHost != null) sreebHost.onSreebBrowse("setup");
+                else if (!Tmdb.available()) openKeySetup();
                 return true;
             case NEW:
                 if (t != null) listener.onPlay(t);
@@ -4598,7 +4663,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
                     if (listener != null) listener.onDiscover();
                     return true;
                 }
-                else if (wl.get(listAtW).entry != null) TitleActivity.open(getContext(), MustWatchView.fromEntry(wl.get(listAtW).entry));
+                else if (wl.get(listAtW).entry != null) TitleActivity.open(getContext(), Library.fromEntry(wl.get(listAtW).entry));
                 else openContinue(wl.get(listAtW).app);
                 return true;
             }
@@ -4609,7 +4674,8 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
                 return true;
             }
             case RANDOM:
-                if (randSel == 0) openRandom(0);
+                if (sreebHost != null && (randSel==1 || randSel==2)) sreebHost.onSreebBrowse(randSel==1 ? "movies" : "series");
+                else if (randSel == 0) openRandom(0);
                 else if (randSel == 1) {
                     if (noFilms()) openMyList();
                     else listener.onMyMovies();
@@ -5492,8 +5558,11 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         GlassSheet s = new GlassSheet(kit, L10n.t("Customize TV Town"), WheelArt.Glyph.SLIDERS, "customize", c.getString(R.string.page_scroll_hint));
         s.addSection(L10n.t("Control Center"), kit.glyph(WheelArt.Glyph.PULSE, 34)).pane(new ControlCenter.Pane(c, this::invalidate, controlActions(false)));
         s.addSection(L10n.t("Home"), kit.glyph(WheelArt.Glyph.FILM, 34));
+        if (sreebHost != null) {
+            s.add(GlassSheet.ACTION, c.getString(R.string.sreeb_settings), kit.glyph(WheelArt.Glyph.GEAR, 38), "sreebsettings");
+        }
         s.add(GlassSheet.VALUE, L10n.t("Top picture"), kit.glyph(WheelArt.Glyph.FILM, 38), "appearance");
-        s.add(GlassSheet.VALUE, L10n.t("Top picture shows"), kit.glyph(WheelArt.Glyph.STAR, 38), "topsource");
+        if(sreebHost == null) s.add(GlassSheet.VALUE, L10n.t("Top picture shows"), kit.glyph(WheelArt.Glyph.STAR, 38), "topsource");
         s.add(GlassSheet.VALUE, L10n.t("Top bar: left button"), kit.glyph(WheelArt.Glyph.GRID, 38), "topleft");
         s.add(GlassSheet.VALUE, L10n.t("Top bar: right button"), kit.glyph(WheelArt.Glyph.GRID, 38), "topright");
         s.add(GlassSheet.VALUE, L10n.t("Icon pack"), kit.glyph(WheelArt.Glyph.STAR, 38), "iconpack");
@@ -5516,8 +5585,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         s.add(GlassSheet.ACTION, c.getString(R.string.content_style), kit.glyph(WheelArt.Glyph.STAR, 38), "style");
         s.add(GlassSheet.ACTION, c.getString(R.string.streaming_country), kit.glyph(WheelArt.Glyph.TV, 38), "country");
         s.add(GlassSheet.ACTION, c.getString(R.string.my_languages), kit.glyph(WheelArt.Glyph.NOTE, 38), "mylangs");
-        if (StreamRadar.usable()) s.add(GlassSheet.VALUE, L10n.t("Picks from"), kit.glyph(WheelArt.Glyph.STAR, 38), "picksfrom");
-        if (OpenIn.choices(c).size() > 1) s.add(GlassSheet.VALUE, L10n.t("Play films in"), kit.glyph(WheelArt.Glyph.PLAY, 38), "openin");
+        if (sreebHost == null && OpenIn.choices(c).size() > 1) s.add(GlassSheet.VALUE, L10n.t("Play films in"), kit.glyph(WheelArt.Glyph.PLAY, 38), "openin");
         s.addSection(L10n.t("Files"), kit.glyph(WheelArt.Glyph.DRIVE, 34));   // tvtown-merge: was "Phone and downloads"; only LocalSend receive and storage remain
         s.add(GlassSheet.ACTION, L10n.t("Receive files (LocalSend)"), kit.glyph(WheelArt.Glyph.DOWN, 38), "receive");
         s.add(GlassSheet.ACTION, c.getString(R.string.storage), kit.glyph(WheelArt.Glyph.DRIVE, 38), "storage");
@@ -5684,7 +5752,7 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
         // The two switches TV Town needs, each opening the right screen of the TV's settings (no developer mode).
         s.add(GlassSheet.ACTION, getContext().getString(R.string.setup_home), kit.glyph(WheelArt.Glyph.TV, 38), "helper");
         s.add(GlassSheet.ACTION, getContext().getString(R.string.setup_playing), kit.glyph(WheelArt.Glyph.NOTE, 38), "mediaaccess");
-        if (!Tmdb.available()) s.add(GlassSheet.ACTION, getContext().getString(R.string.tmdb_key_row), kit.glyph(WheelArt.Glyph.KEY, 38), "tmdbkey");
+        if (sreebHost == null && !Tmdb.available()) s.add(GlassSheet.ACTION, getContext().getString(R.string.tmdb_key_row), kit.glyph(WheelArt.Glyph.KEY, 38), "tmdbkey");
         s.add(GlassSheet.ACTION, getContext().getString(R.string.weather_row), kit.glyph(WheelArt.Glyph.SUN, 38), "weather");
         s.add(GlassSheet.ACTION, getContext().getString(R.string.welcome_start), kit.glyph(WheelArt.Glyph.PLAY, 38), "start");
         styleAtOpen = Style.get() + "/" + Style.country();
@@ -6368,6 +6436,10 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
     @Override
     public void activate(GlassSheet s, GlassSheet.Row r) {
         String tag = String.valueOf(r.tag);
+        if (tag.equals("sreebsettings") && sreebHost != null) {
+            sreebHost.onSreebSettings();
+            return;
+        }
         if (tag.equals("control")) {
             openControlCenter();
             return;

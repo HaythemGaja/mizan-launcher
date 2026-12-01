@@ -129,7 +129,7 @@ public class MainActivity extends Activity implements HomeView.Listener {
         handler.postDelayed(minuteTick, MINUTE_MS);
         if (getSharedPreferences("home", MODE_PRIVATE).getBoolean("welcomed", false)) {
             Perms.askOnce(this);
-            Perms.askTvListings(this, false);   // without it Continue Watching can't see your apps
+            if (!(this instanceof com.mizan.launcher.ui.CinemaHomeActivity)) Perms.askTvListings(this, false);   // without it Continue Watching can't see your apps
         }
         Updater.check(this, false, r -> {   // once a day; a new version is mentioned once
             if (r == null) return;
@@ -172,7 +172,7 @@ public class MainActivity extends Activity implements HomeView.Listener {
 
     @Override
     public void onMustWatch() {
-        open(new Intent(this, MustWatchActivity.class), null);
+        open(com.mizan.launcher.ui.IptvActivity.Companion.intent(this, "favorites", 0L), null);
     }
 
     @Override
@@ -411,46 +411,11 @@ public class MainActivity extends Activity implements HomeView.Listener {
     @Override
     public void onSearch(String query, java.util.function.Consumer<List<Object>> done) {
         new Thread(() -> {
-            java.util.concurrent.ExecutorService pool = Work.pool(6);
-            java.util.concurrent.Future<List<Songs.Pick>> videos = pool.submit(() -> Songs.searchVideos(query, 8));
-            List<Tmdb.Title> titles = new ArrayList<>();
-            try {
-                for (Tmdb.Title t : Catalog.search(this, query, 1).titles) if (titles.size() < 10) titles.add(t);
-            } catch (Exception ignored) {
-                // offline: videos only
-            }
-            List<java.util.concurrent.Future<?>> jobs = new ArrayList<>();
-            for (Tmdb.Title t : titles) jobs.add(pool.submit(() -> {
-                try {
-                    List<Services.Service> where = Catalog.whereToWatch(this, t);
-                    for (Services.Service w : where) if (Services.installed(this, w.pkg)) { t.service = w; break; }
-                    if (t.service == null && !where.isEmpty()) t.service = where.get(0);
-                } catch (Exception ignored) {
-                    // shown without an app
-                }
-                Catalog.details(this, t);
-                ImageCache.prefetch(t.backdropCard());
-            }));
-            for (java.util.concurrent.Future<?> f : jobs) {
-                try {
-                    f.get(6, java.util.concurrent.TimeUnit.SECONDS);
-                } catch (Exception ignored) {
-                    // shown with what it has
-                }
-            }
-            List<Object> out = new ArrayList<>();
-            // On your apps first, then elsewhere, then not streaming in India.
-            for (Tmdb.Title t : titles) if (t.service != null && Services.installed(this, t.service.pkg)) out.add(t);
-            for (Tmdb.Title t : titles) if (!out.contains(t) && t.service != null) out.add(t);
-            for (Tmdb.Title t : titles) if (!out.contains(t)) out.add(t);
-            try {
-                out.addAll(videos.get(10, java.util.concurrent.TimeUnit.SECONDS));
-            } catch (Exception ignored) {
-                // no videos
-            }
-            pool.shutdown();
-            handler.post(() -> done.accept(out));
-        }, "search").start();
+            List<Object> result = new ArrayList<>();
+            try { result.addAll(Catalog.search(this,query,1).titles); }
+            catch (java.io.IOException ignored) {}
+            runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) done.accept(result); });
+        },"town-library-search").start();
     }
 
     /** My Mix, from a random song. */
@@ -499,183 +464,28 @@ public class MainActivity extends Activity implements HomeView.Listener {
     @Override
     public void onPickTitles(int kind, Picks.Entry card, List<String> ticked, int count,
                              java.util.function.Consumer<List<Tmdb.Title>> done) {
-        List<Services.Service> mine = Services.installedOrPopular(this);
-        if (mine.isEmpty()) {
-            Toast.makeText(this, R.string.no_streaming_apps, Toast.LENGTH_LONG).show();
-            done.accept(new ArrayList<>());
-            return;
-        }
-        String bag = Picks.bag(kind, card, ticked);
         new Thread(() -> {
-            String type = kind == Picks.MOVIE ? "movie" : "tv";
-            List<String> codes = Picks.titleLanguages(ticked);
-            List<Tmdb.Title> picks = new ArrayList<>();
-            // A few titles from each of three of the card's parts (Thriller & Crime: a heist, a courtroom drama…),
-            // chosen at random and fetched side by side.
-            int parts = Math.min(3, Math.max(1, count / 2));
-            java.util.concurrent.ExecutorService pool = Work.pool(parts);
-            List<java.util.concurrent.Future<List<Tmdb.Title>>> rounds = new ArrayList<>();
-            for (int i = 0; i < parts; i++) {
-                final Tmdb.Category c = Picks.titlePart(card, codes, random).category;
-                final List<String> lang = c.language == null ? codes : java.util.Collections.singletonList("");
-                final int want = (count + parts - 1) / parts;
-                rounds.add(pool.submit(() -> {
-                    List<Tmdb.Title> got = randomTitles(c, type, lang, mine, bag, want);
-                    if (got.size() < want && !Picks.seen(this, bag).isEmpty()) {   // the pool is used up: a new round
-                        Picks.newRound(this, bag);
-                        got.addAll(randomTitles(c, type, lang, mine, bag, want - got.size()));
-                    }
-                    return got;
-                }));
-            }
-            for (java.util.concurrent.Future<List<Tmdb.Title>> r : rounds) {
-                try {
-                    for (Tmdb.Title t : r.get(25, java.util.concurrent.TimeUnit.SECONDS)) {
-                        if (picks.size() < count && !containsTitle(picks, t)) picks.add(t);
-                    }
-                } catch (Exception ignored) {
-                    // that part found nothing in time
+            String shelf = kind == Picks.MOVIE ? "recent-movies" : "recent-series";
+            List<Tmdb.Title> titles = new ArrayList<>();
+            String bag = Picks.bag(kind, card, ticked);
+            List<com.mizan.launcher.data.TownIptvBridge.Row> candidates = new ArrayList<>();
+            for (com.mizan.launcher.data.TownIptvBridge.Shelf group :
+                    com.mizan.launcher.data.TownIptvBridge.genreShelvesBlocking(this, card.label, 40)) {
+                for (com.mizan.launcher.data.TownIptvBridge.Row row : group.getRows()) {
+                    if ((kind == Picks.MOVIE ? "vod" : "series").equals(row.getKind())) candidates.add(row);
                 }
             }
-            java.util.Collections.shuffle(picks, random);
-            // Runtime, genres and trailer for the cards, and their big pictures, side by side: 3 s at most in all.
-            List<java.util.concurrent.Future<?>> jobs = new ArrayList<>();
-            java.util.concurrent.ExecutorService more = Work.pool(4);
-            for (Tmdb.Title t : picks) jobs.add(more.submit(() -> {
-                Catalog.details(this, t);
-                ImageCache.prefetch(t.backdrop());
-            }));
-            long until = android.os.SystemClock.uptimeMillis() + 3000;
-            for (java.util.concurrent.Future<?> f : jobs) {
-                try {
-                    f.get(Math.max(1, until - android.os.SystemClock.uptimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
-                } catch (Exception ignored) {
-                    // shown with what it has
-                }
+            if (candidates.isEmpty()) candidates.addAll(com.mizan.launcher.data.TownIptvBridge.rowsBlocking(this,shelf,60));
+            java.util.Collections.shuffle(candidates, random);
+            java.util.Set<String> hidden = Picks.hidden(this);
+            for (com.mizan.launcher.data.TownIptvBridge.Row row : candidates) {
+                Tmdb.Title title = DiscoverActivity.toTitle(row);
+                if (!hidden.contains(title.key())) titles.add(title);
+                if (titles.size() >= count) break;
             }
-            pool.shutdown();
-            more.shutdown();
-            handler.post(() -> {
-                if (picks.isEmpty()) Toast.makeText(this, R.string.nothing_for_choice, Toast.LENGTH_LONG).show();
-                done.accept(picks);
-            });
-        }, "random-titles").start();
-    }
-
-    private static boolean containsTitle(List<Tmdb.Title> l, Tmdb.Title t) {
-        for (Tmdb.Title x : l) if (x.key().equals(t.key())) return true;
-        return false;
-    }
-
-    /** Page 1 of every app for one language, side by side: what each has for the choice, and how much. */
-    private Map<Services.Service, Tmdb.Page> firstPages(Tmdb.Category c, String type, String language, List<Services.Service> mine) {
-        Map<Services.Service, Tmdb.Page> firsts = new java.util.LinkedHashMap<>();
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(Math.max(1, mine.size()));
-        Map<Services.Service, java.util.concurrent.Future<Tmdb.Page>> jobs = new HashMap<>();
-        for (Services.Service s : mine) jobs.put(s, pool.submit(() -> Catalog.discover(this, c, s, type, 1, language)));
-        for (Services.Service s : mine) {
-            try {
-                Tmdb.Page p = jobs.get(s).get(10, java.util.concurrent.TimeUnit.SECONDS);
-                if (p != null && !p.titles.isEmpty()) firsts.put(s, p);
-            } catch (Exception ignored) {
-                // that app is left out of this draw
-            }
-        }
-        pool.shutdownNow();
-        return firsts;
-    }
-
-    /**
-     * Up to `count` draws from the choice's pool, each marked as given. With several languages, each draw is in one
-     * of them at random (so a small language is not drowned out by a big one), from an app weighted by how many
-     * matching titles it has in that language.
-     */
-    private List<Tmdb.Title> randomTitles(Tmdb.Category c, String type, List<String> languages, List<Services.Service> mine,
-                                          String bag, int count) {
-        List<Tmdb.Title> out = new ArrayList<>();
-        java.util.Set<String> skip = Picks.seen(this, bag);
-        skip.addAll(Picks.hidden(this));
-        // Your watched list (Must-Watch, My Movies) is skipped too, unless switched off in Settings.
-        java.util.Set<String> watched = Library.skipWatched(this) ? Library.watched(this) : java.util.Collections.emptySet();
-        Map<String, Map<Services.Service, Tmdb.Page>> firstsBy = new HashMap<>();
-        Map<String, Map<Services.Service, Integer>> weightsBy = new HashMap<>();
-        List<String> open = new ArrayList<>(languages);
-        // Candidates: a few more than needed, from random languages, weighted apps and random pages.
-        List<Tmdb.Title> candidates = new ArrayList<>();
-        for (int attempt = 0; attempt < count * 4 + languages.size() && candidates.size() < count * 2 && !open.isEmpty(); attempt++) {
-            String language = open.get(random.nextInt(open.size()));
-            Map<Services.Service, Tmdb.Page> firsts = firstsBy.get(language);
-            if (firsts == null) {
-                firsts = firstPages(c, type, language, mine);
-                firstsBy.put(language, firsts);
-                Map<Services.Service, Integer> w = new HashMap<>();
-                for (Map.Entry<Services.Service, Tmdb.Page> e : firsts.entrySet()) {
-                    Tmdb.Page p = e.getValue();
-                    w.put(e.getKey(), p.totalResults > 0 ? Math.min(500, p.totalResults) : p.more ? 100 : p.titles.size());
-                }
-                weightsBy.put(language, w);
-            }
-            Map<Services.Service, Integer> weight = weightsBy.get(language);
-            if (weight.isEmpty()) {   // nothing in this language for the choice
-                open.remove(language);
-                continue;
-            }
-            Services.Service s = weighted(weight);
-            int pages = Math.max(1, Math.min(25, (weight.get(s) + 19) / 20));
-            int page = 1 + random.nextInt(pages);
-            Tmdb.Page p = firsts.get(s);
-            if (page > 1) {
-                try {
-                    Tmdb.Page got = Catalog.discover(this, c, s, type, page, language);
-                    if (got != null && !got.titles.isEmpty()) p = got;
-                } catch (Exception ignored) {
-                    // use page 1
-                }
-            }
-            List<Tmdb.Title> fresh = new ArrayList<>();
-            for (Tmdb.Title t : p.titles) {
-                if (!skip.contains(t.key()) && !watched.contains(Library.keyOf(t)) && !containsTitle(candidates, t)) fresh.add(t);
-            }
-            if (fresh.isEmpty()) {
-                if (pages == 1) weight.remove(s);   // this app has nothing new for the choice in this language
-                continue;
-            }
-            Tmdb.Title t = fresh.get(random.nextInt(fresh.size()));
-            t.service = s;
-            candidates.add(t);
-        }
-        // Prefer titles that open on their own page (checked side by side; the lookups are cached).
-        java.util.concurrent.ExecutorService checks = java.util.concurrent.Executors.newFixedThreadPool(Math.max(1, candidates.size()));
-        List<java.util.concurrent.Future<Boolean>> linked = new ArrayList<>();
-        for (Tmdb.Title t : candidates) linked.add(checks.submit(() -> DeepLinks.plan(this, t, t.service).outcome == DeepLinks.Outcome.TITLE));
-        List<Tmdb.Title> withLink = new ArrayList<>(), without = new ArrayList<>();
-        long checkUntil = android.os.SystemClock.uptimeMillis() + 3000;   // links checked for 3 s at most in all
-        for (int i = 0; i < candidates.size(); i++) {
-            boolean ok;
-            try {
-                ok = linked.get(i).get(Math.max(1, checkUntil - android.os.SystemClock.uptimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
-            } catch (Exception e) {
-                ok = false;
-            }
-            (ok ? withLink : without).add(candidates.get(i));
-        }
-        checks.shutdownNow();
-        for (Tmdb.Title t : withLink) if (out.size() < count) out.add(t);
-        for (Tmdb.Title t : without) if (out.size() < count) out.add(t);
-        for (Tmdb.Title t : out) Picks.markSeen(this, bag, t.key());
-        return out;
-    }
-
-    /** An app chosen with probability in proportion to its weight. */
-    private Services.Service weighted(Map<Services.Service, Integer> weight) {
-        int total = 0;
-        for (int w : weight.values()) total += Math.max(1, w);
-        int r = random.nextInt(total);
-        for (Map.Entry<Services.Service, Integer> e : weight.entrySet()) {
-            r -= Math.max(1, e.getValue());
-            if (r < 0) return e.getKey();
-        }
-        return weight.keySet().iterator().next();
+            for (Tmdb.Title t : titles) Picks.markSeen(this,bag,t.key());
+            runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) done.accept(titles); });
+        }, "town-library-picks").start();
     }
 
     private boolean open(Intent i, Rect from) {

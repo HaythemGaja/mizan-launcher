@@ -302,7 +302,7 @@ public class HomeKeyService extends AccessibilityService {
         boolean mic = k == KeyEvent.KEYCODE_SEARCH || k == KeyEvent.KEYCODE_VOICE_ASSIST || k == KeyEvent.KEYCODE_ASSIST;
         if (mic && getPackageName().equals(front) && tvTownIsHome(this)) {   // on TV Town the mic is TV Town's voice
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
-                startActivity(new Intent(this, MainActivity.class)
+                startActivity(new Intent(this, com.mizan.launcher.ui.CinemaHomeActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                         .putExtra(MainActivity.EXTRA_FROM_HELPER, true).putExtra(MainActivity.EXTRA_VOICE, true));
             }
@@ -361,7 +361,7 @@ public class HomeKeyService extends AccessibilityService {
         long now = SystemClock.uptimeMillis();
         if (random < 0 && now - lastOpen < 700) return;   // one Home press can produce several events
         lastOpen = now;
-        Intent i = new Intent(this, MainActivity.class)
+        Intent i = new Intent(this, com.mizan.launcher.ui.CinemaHomeActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                 .putExtra(MainActivity.EXTRA_FROM_HELPER, true)
                 .putExtra(MainActivity.EXTRA_HOME_KEY, homeKey)

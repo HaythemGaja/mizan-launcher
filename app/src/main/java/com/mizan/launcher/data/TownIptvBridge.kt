@@ -5,37 +5,12 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.mizan.launcher.core.IptvLogic
-import com.mizan.launcher.core.WatchMatch
+import com.mizan.launcher.ui.IptvActivity
+import com.mizan.launcher.ui.PlayerActivity
 import java.util.function.Consumer
 import kotlin.concurrent.thread
 
-/**
- * tvtown-merge Phase 1 (v3.23): the bridge from the imported TV
- * Town screens (com.nareshjagriya.tvtown) to Sreeb's OWN IPTV
- * library — Haythem's Phase 1 directive: Town content screens
- * draw from the IPTV catalogue and play through Sreeb's IPTV
- * player INSTEAD of Netflix / Prime Video / Hotstar deep links.
- *
- * This class is the ONLY door. It builds nothing new:
- *  - rows/search read the disk store through data/IptvClient
- *    slices (the same windows Watch/Live read);
- *  - title matching is core/WatchMatch.matchOneStreamed over
- *    data/IptvClient.keyFactory — the standing matcher
- *    (normalize = lowercase + strip non-[a-z0-9]; exact tier,
- *    then contains tier, shortest-first) on the streamed,
- *    key-only catalogue, exactly as Watch's visible recompute
- *    runs it;
- *  - playback is data/WatchPlay.playMovie / playEpisode — the
- *    same PlayItems, the same PlayerActivity launch, the same
- *    PlayQueue handling as a Watch play. No auto-mark token is
- *    ever attached (a Town play is not a tracker play).
- *
- * Threading mirrors the store's own rules: the *Blocking calls
- * scan store files and are WORKER THREADS ONLY; the *Async
- * calls hop worker → main and deliver there. Fail-open
- * throughout: no store / no match / a moved catalogue degrades
- * to empty rows or the caller's no-match path, never a crash.
- */
+/** TV Town reads the active profile’s IPTV catalogue on a worker. */
 object TownIptvBridge {
 
     /** One catalogue row for a Town screen: a VOD movie or a series, artwork included. */
@@ -53,6 +28,11 @@ object TownIptvBridge {
     /** A named row of catalogue rows (one Discover shelf). */
     data class Shelf(val name: String, val rows: List<Row>)
 
+    @JvmStatic fun groups(ctx:Context):List<String> {
+        val blocked=IptvClient.hiddenCategories(ctx)
+        return IptvClient.snapshot(ctx).allCats().filterNot { it.key in blocked }.map { it.name }.distinct().sorted()
+    }
+
     private fun main() = Handler(Looper.getMainLooper())
 
     // ------------------------------------------------------------ availability
@@ -62,7 +42,7 @@ object TownIptvBridge {
     fun hasData(ctx: Context): Boolean {
         return try {
             val idx = IptvClient.storeIndex(ctx.applicationContext) ?: return false
-            idx.hasData && (idx.vodCount > 0 || idx.seriesCount > 0)
+            idx.hasData
         } catch (e: Exception) {
             false
         }
@@ -72,6 +52,9 @@ object TownIptvBridge {
 
     private fun vodRow(v: IptvLogic.VodItem) =
         Row(IptvLogic.KIND_VOD, v.id, v.name, v.icon, v.year, v.rating, v.categoryName, "")
+
+    private fun liveRow(c: IptvLogic.LiveChannel) =
+        Row("live:"+c.source, c.id, c.name, c.icon, 0, "", c.categoryName, "")
 
     private fun seriesRow(s: IptvLogic.SeriesItem) =
         Row(IptvLogic.KIND_SERIES, s.id, s.name, s.cover, s.year, s.rating, s.categoryName, s.plot)
@@ -89,21 +72,32 @@ object TownIptvBridge {
     @JvmStatic
     fun rowsBlocking(ctx: Context, which: String, limit: Int): List<Row> {
         val appCtx = ctx.applicationContext
+        val blocked = IptvClient.hiddenCategories(appCtx)
         val cap = limit.coerceIn(1, 60)
         return try {
             when (which) {
+                "trending-movies", "trending-series" -> IptvShelves.trending(appCtx,
+                    if(which=="trending-movies") "vod" else "series",blocked,System.currentTimeMillis()).take(cap).map {
+                    val p=it.item
+                    Row(p.kind,p.id.toLong(),p.title,p.icon,0,"",p.meta,it.detail)
+                }
+                "for-you" -> IptvShelves.load(appCtx)["foryou"].orEmpty().take(cap).map {
+                    val p=it.item
+                    Row(if(p.kind=="live") "live:"+p.source else p.kind,p.id.toLong(),p.title,p.icon,0,"",p.meta,it.detail)
+                }
+                "live" -> IptvClient.sliceBlocking(appCtx, "live", excludeCats = blocked, limit = cap).live.map { liveRow(it) }
                 "recent-movies" -> IptvClient.sliceBlocking(
-                    appCtx, IptvLogic.KIND_VOD, limit = cap
+                    appCtx, IptvLogic.KIND_VOD, excludeCats = blocked, limit = cap
                 ).vods.map { vodRow(it) }
                 "recent-series" -> IptvClient.sliceBlocking(
-                    appCtx, IptvLogic.KIND_SERIES, limit = cap
+                    appCtx, IptvLogic.KIND_SERIES, excludeCats = blocked, limit = cap
                 ).series.map { seriesRow(it) }
                 "top-movies" -> IptvClient.sliceBlocking(
-                    appCtx, IptvLogic.KIND_VOD, limit = TOP_WINDOW
+                    appCtx, IptvLogic.KIND_VOD, excludeCats = blocked, limit = TOP_WINDOW
                 ).vods.sortedByDescending { ratingOf(it.rating) }
                     .take(cap).map { vodRow(it) }
                 "top-series" -> IptvClient.sliceBlocking(
-                    appCtx, IptvLogic.KIND_SERIES, limit = TOP_WINDOW
+                    appCtx, IptvLogic.KIND_SERIES, excludeCats = blocked, limit = TOP_WINDOW
                 ).series.sortedByDescending { ratingOf(it.rating) }
                     .take(cap).map { seriesRow(it) }
                 else -> emptyList()
@@ -120,13 +114,12 @@ object TownIptvBridge {
         val w = word.trim().lowercase()
         if (w.isEmpty()) return emptyList()
         return idx.cats.filter {
-            (it.kind == IptvLogic.KIND_VOD || it.kind == IptvLogic.KIND_SERIES) &&
-                it.name.lowercase().contains(w)
+            it.name.lowercase().contains(w)
         }
     }
 
     private fun shelfName(cat: com.mizan.launcher.core.IptvStore.CatCount): String =
-        cat.name + if (cat.kind == IptvLogic.KIND_VOD) " · Movies" else " · Series"
+        cat.name + when(cat.kind) { "vod" -> " · Movies"; "live" -> " · Live TV"; else -> " · Series" }
 
     /**
      * The names of the shelves [genreShelvesBlocking] would
@@ -137,7 +130,8 @@ object TownIptvBridge {
     fun genreShelfNames(ctx: Context, word: String): List<String> {
         return try {
             val idx = IptvClient.storeIndex(ctx.applicationContext) ?: return emptyList()
-            genreCats(idx, word).map { shelfName(it) }
+            val blocked = IptvClient.hiddenCategories(ctx)
+            genreCats(idx, word).filterNot { it.key in blocked }.map { shelfName(it) }
         } catch (e: Exception) {
             emptyList()
         }
@@ -156,12 +150,15 @@ object TownIptvBridge {
         if (word.trim().isEmpty()) return emptyList()
         return try {
             val idx = IptvClient.storeIndex(appCtx) ?: return emptyList()
+            val blocked = IptvClient.hiddenCategories(appCtx)
             val cap = limitPerShelf.coerceIn(1, 40)
             val out = ArrayList<Shelf>()
             for (cat in genreCats(idx, word)) {
-                val page = IptvClient.sliceBlocking(appCtx, cat.kind, catKey = cat.key, limit = cap)
+                val page = IptvClient.sliceBlocking(appCtx, cat.kind, catKey = cat.key, excludeCats = blocked, limit = cap)
                 val rows = if (cat.kind == IptvLogic.KIND_VOD) {
                     page.vods.map { vodRow(it) }
+                } else if(cat.kind=="live") {
+                    page.live.map { liveRow(it) }
                 } else {
                     page.series.map { seriesRow(it) }
                 }
@@ -183,15 +180,18 @@ object TownIptvBridge {
         val appCtx = ctx.applicationContext
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
+        val blocked = IptvClient.hiddenCategories(appCtx)
         val cap = limit.coerceIn(1, 60)
         return try {
             val out = ArrayList<Shelf>()
             val vods = IptvClient.sliceBlocking(
-                appCtx, IptvLogic.KIND_VOD, query = q, limit = cap
+                appCtx, IptvLogic.KIND_VOD, query = q, excludeCats = blocked, limit = cap
             ).vods.map { vodRow(it) }
+            val live = IptvClient.sliceBlocking(appCtx, "live", query = q, excludeCats = blocked, limit = cap).live.map { liveRow(it) }
+            if (live.isNotEmpty()) out.add(Shelf("Live TV", live))
             if (vods.isNotEmpty()) out.add(Shelf("Movies", vods))
             val series = IptvClient.sliceBlocking(
-                appCtx, IptvLogic.KIND_SERIES, query = q, limit = cap
+                appCtx, IptvLogic.KIND_SERIES, query = q, excludeCats = blocked, limit = cap
             ).series.map { seriesRow(it) }
             if (series.isNotEmpty()) out.add(Shelf("Series", series))
             out
@@ -213,8 +213,10 @@ object TownIptvBridge {
         val appCtx = ctx.applicationContext
         return try {
             val kind = if (series) IptvLogic.KIND_SERIES else IptvLogic.KIND_VOD
-            val t = WatchMatch.TrackerTitle(0L, if (series) "tv" else "movie", name, year)
-            WatchMatch.matchOneStreamed(t, IptvClient.keyFactory(appCtx, kind))?.iptvId ?: -1L
+            val matches = IptvClient.sliceBlocking(appCtx, kind, query=name, excludeCats=IptvClient.hiddenCategories(appCtx), limit=128)
+            val rows = if (series) matches.series.map { seriesRow(it) } else matches.vods.map { vodRow(it) }
+            rows.firstOrNull { it.name.equals(name, true) && (year == 0 || it.year == year) }?.id
+                ?: rows.firstOrNull { it.name.equals(name, true) }?.id ?: -1L
         } catch (e: Exception) {
             -1L
         }
@@ -247,21 +249,32 @@ object TownIptvBridge {
      */
     @JvmStatic
     fun playAsync(activity: Activity, kind: String, id: Long, onFail: Runnable) {
+        val prefs = Prefs(activity)
+        val profile = prefs.currentProfile
+        val feed = prefs.mediaFeed()
         val appCtx = activity.applicationContext
         thread(name = "mizan-town-play") {
-            val vod = if (kind == IptvLogic.KIND_VOD) IptvClient.findVodBlocking(appCtx, id) else null
-            val series = if (kind == IptvLogic.KIND_SERIES) IptvClient.findSeriesBlocking(appCtx, id) else null
-            main().post {
-                if (activity.isFinishing || activity.isDestroyed) return@post
+            val target = runCatching {
+                val blocked = IptvClient.hiddenCategories(appCtx)
                 when {
-                    vod != null -> WatchPlay.playMovie(activity, vod, null)
-                    series != null -> WatchPlay.playEpisode(
-                        activity, series,
-                        trackerTmdbId = 0L, season = 1, episode = 1,
-                        trackerTitle = series.name, posterPath = "",
-                        withToken = false
-                    ) { try { onFail.run() } catch (e: Exception) { } }
-                    else -> try { onFail.run() } catch (e: Exception) { }
+                    kind == "series" -> IptvClient.findSeriesBlocking(appCtx,id)?.takeIf { it.catKey !in blocked }?.let {
+                        IptvActivity.intent(activity,IptvActivity.TAB_SERIES,it.id)
+                    }
+                    kind == "vod" -> IptvClient.findVodBlocking(appCtx,id)?.takeIf { it.catKey !in blocked }?.let { m ->
+                        PlayerActivity.intent(activity,PlayItem(kind,m.source,m.id.toString(),m.name,m.icon,m.categoryName,m.ext,m.catKey,m.directUrl))
+                    }
+                    kind.startsWith("live:") -> IptvClient.findLiveBlocking(appCtx,kind.substringAfter(':'),id)?.takeIf { it.catKey !in blocked }?.let { c ->
+                        PlayerActivity.intent(activity,PlayItem("live",c.source,c.id.toString(),c.name,c.icon,c.categoryName,
+                            catKey=c.catKey,directUrl=c.directUrl,tvArchive=c.tvArchive,epgId=c.epgId))
+                    }
+                    else -> null
+                }
+            }.getOrNull()
+            main().post {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    if (target == null || profile != prefs.currentProfile || feed != prefs.mediaFeed()) onFail.run()
+                    else if (kind == "series") activity.startActivity(target)
+                    else IptvShelves.play(activity,PlayerActivity.itemFrom(target))
                 }
             }
         }
@@ -290,6 +303,75 @@ object TownIptvBridge {
                         id, onNoMatch
                     )
                 }
+            }
+        }
+    }
+
+    private fun favorite(ctx: Context, kind: String, id: Long): IptvLogic.FavEntry? = when {
+        kind == "vod" -> IptvClient.findVodBlocking(ctx,id)?.let(IptvLogic::favOf)
+        kind == "series" -> IptvClient.findSeriesBlocking(ctx,id)?.let(IptvLogic::favOf)
+        kind.startsWith("live:") -> IptvClient.findLiveBlocking(ctx,kind.substringAfter(':'),id)?.let(IptvLogic::favOf)
+        else -> null
+    }
+
+    private var importedGeneration: Pair<String,Long>? = null
+
+    /** The old TV Town list was shared by the household. Import it once into its first profile. */
+    @Synchronized internal fun importTownList(ctx: Context, index: com.mizan.launcher.core.IptvStore.Index?) {
+        if (index == null || !index.hasData || index.fingerprint != IptvClient.fingerprint(ctx)) return
+        val prefs = Prefs(ctx)
+        val owner = prefs.profileSet.minOrNull() ?: return
+        if (prefs.currentProfile != owner) return
+        val feed = prefs.mediaFeed()
+        val generation = feed to index.fetchedAt
+        if (feed.isEmpty() || importedGeneration == generation) return
+        val entries = ctx.getSharedPreferences("library",Context.MODE_PRIVATE).all
+        val db = ProfileMediaStore.get(ctx)
+        for ((key,value) in entries) {
+            val old = (value as? String)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: continue
+            if (old.optInt("status") != 1 || key != old.optString("key")) continue
+            val title = old.optString("title").trim()
+            if (title.isEmpty()) continue
+            val series = old.optString("type") == "tv"
+            val kind = if (series) "series" else "vod"
+            val prefix = if (series) "jw:is" else "jw:iv"
+            val year = old.optInt("year")
+            val exactId = if (key.startsWith(prefix)) key.removePrefix(prefix).toLongOrNull() else null
+            val existing = exactId?.let { favorite(ctx,kind,it) }?.takeIf { it.name.equals(title,true) }
+            val item = existing ?: run {
+                val page = IptvClient.sliceBlocking(ctx,kind,query=title,limit=128)
+                val matches = if (series) page.series.filter { it.name.equals(title,true) && (year==0 || it.year==0 || it.year==year) }.map { IptvLogic.favOf(it) }
+                    else page.vods.filter { it.name.equals(title,true) && (year==0 || it.year==0 || it.year==year) }.map { IptvLogic.favOf(it) }
+                matches.singleOrNull()
+            } ?: continue
+            if (prefs.mediaFeed() != feed) return
+            db.importFavorite(owner,feed,key,item,prefs.sp)
+        }
+        importedGeneration = generation
+    }
+
+    @JvmStatic fun favorites(ctx: Context): List<Row> {
+        val hidden = IptvClient.hiddenCategories(ctx)
+        return Prefs(ctx).iptvFavoriteList().filterNot { it.catKey in hidden }.mapNotNull { f ->
+            val id = f.id.toLongOrNull() ?: return@mapNotNull null
+            Row(if(f.kind == "live") "live:"+f.source else f.kind,id,f.name,f.icon,0,"","","")
+        }
+    }
+
+    @JvmStatic fun hasFavorite(ctx: Context, kind: String, id: Long) =
+        favorites(ctx).any { it.kind == kind && it.id == id }
+
+    @JvmStatic fun toggleFavorite(activity: Activity, kind: String, id: Long, done: Runnable) {
+        val prefs = Prefs(activity)
+        val profile = prefs.currentProfile
+        thread(name="town-favorite") {
+            val f = runCatching { favorite(activity,kind,id) }.getOrNull()
+            main().post {
+                if (!activity.isFinishing && !activity.isDestroyed && prefs.currentProfile == profile &&
+                    f != null && f.catKey !in IptvClient.hiddenCategories(activity)) {
+                    prefs.setIptvFavoriteList(IptvLogic.toggleFavorite(prefs.iptvFavoriteList(),f))
+                }
+                done.run()
             }
         }
     }

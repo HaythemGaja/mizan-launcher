@@ -130,12 +130,15 @@ class IptvActivity : Activity() {
     private var detailLoading = false
     private var detailError: String? = null
     private var detailSeason: Int = -1
+    private var parentTab = TAB_SERIES
+    private var parentFocus: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.mizan.launcher.data.DiagLog.note("iptv browser opened")
         prefs = Prefs(this)
-        tab = intent.getStringExtra(X_TAB) ?: TAB_LIVE
+        tab = savedInstanceState?.getString("tab") ?: intent.getStringExtra(X_TAB) ?: TAB_LIVE
+        searchQuery = savedInstanceState?.getString("query") ?: intent.getStringExtra("query").orEmpty()
         val scroll = ScrollView(this)
         scroll.setBackgroundColor(Design.NETFLIX_BG)
         val box = LinearLayout(this)
@@ -145,8 +148,8 @@ class IptvActivity : Activity() {
         contentBox = box
         setContentView(scroll)
 
-        val seriesId = intent.getLongExtra(X_SERIES_ID, 0L)
-        if (seriesId > 0L) {
+        val seriesId = savedInstanceState?.getLong("openSeriesId") ?: intent.getLongExtra(X_SERIES_ID, 0L)
+        if (seriesId > 0L && (savedInstanceState==null || savedInstanceState.getBoolean("inSeries"))) {
             tab = TAB_SERIES
             // v2.4: resolve the deep-linked series from the store
             // on a worker thread; the tab renders meanwhile.
@@ -154,7 +157,7 @@ class IptvActivity : Activity() {
                 val s = IptvClient.findSeriesBlocking(this, seriesId)
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
-                    if (s != null) {
+                    if (s != null && s.catKey !in hiddenCatKeys(IptvClient.snapshot(this))) {
                         openSeries(s)
                     }
                     rebuild()
@@ -164,6 +167,12 @@ class IptvActivity : Activity() {
         rebuild()
         // Local EPG index from the store file (disk, not network).
         IptvClient.epgIndex(this) { if (!isFinishing) rebuild() }
+    }
+
+    override fun onSaveInstanceState(state: Bundle) {
+        super.onSaveInstanceState(state)
+        state.putString("tab",tab); state.putString("query",searchQuery)
+        state.putLong("openSeriesId",detailSeries?.id ?: 0L); state.putBoolean("inSeries",detailSeries!=null)
     }
 
     override fun onResume() {
@@ -183,7 +192,7 @@ class IptvActivity : Activity() {
         val known = out.map { it.key }.toSet()
         for (fav in prefs.iptvFavoriteList()) {
             if (fav.catKey.isNotEmpty() && fav.catKey !in known) {
-                val parts = fav.catKey.split(":")
+                val parts = fav.catKey.split(":", limit=3)
                 if (parts.size == 3) out.add(IptvLogic.Category(parts[2], "", parts[0], parts[1]))
             }
         }
@@ -359,7 +368,7 @@ class IptvActivity : Activity() {
         box.addView(line)
         if (kind == IptvStatus.Kind.NOT_CONFIGURED) {
             val btn = headerButton("Open Settings › IPTV") {
-                startActivity(Intent(this, SettingsActivity::class.java))
+                startActivity(Intent(this, SettingsActivity::class.java).putExtra("category", "iptv"))
             }
             val lp = LinearLayout.LayoutParams(-2, -2)
             lp.setMargins(0, Ui.dp(this, 12), 0, 0)
@@ -730,7 +739,16 @@ class IptvActivity : Activity() {
 
     // ------------------------------------------------------------ series detail
 
+    @Deprecated("TV remote back")
+    override fun onBackPressed() {
+        if (detailSeries!=null) {
+            detailSeries=null; detailInfo=null; tab=parentTab; focusedKey=parentFocus; rebuild()
+        } else super.onBackPressed()
+    }
+
     private fun openSeries(series: IptvLogic.SeriesItem) {
+        if (series.catKey in hiddenCatKeys(IptvClient.snapshot(this))) return
+        if(detailSeries==null) { parentTab=tab; parentFocus=focusedKey }
         detailSeries = series
         detailInfo = null
         detailError = null
@@ -738,8 +756,9 @@ class IptvActivity : Activity() {
         detailLoading = true
         tab = TAB_SERIES
         thread(name = "mizan-iptv-series-info") {
-            val (json, error) = IptvClient.fetchSeriesInfoBlocking(this, series.id)
-            val info = if (json != null) IptvLogic.parseSeriesInfo(json, series.id) else null
+            val (json, error) = if(series.source==IptvLogic.SRC_M3U) null to null else IptvClient.fetchSeriesInfoBlocking(this, series.id)
+            val info = if(series.source==IptvLogic.SRC_M3U) com.mizan.launcher.data.CatalogDatabase.get(this).episodes(series)
+                else json?.let { IptvLogic.parseSeriesInfo(it,series.id) } ?: IptvClient.cachedSeriesInfo(this,series.id)
             runOnUiThread {
                 if (detailSeries?.id != series.id) return@runOnUiThread
                 detailLoading = false
@@ -760,12 +779,7 @@ class IptvActivity : Activity() {
 
     private fun buildSeriesDetail(box: LinearLayout) {
         val series = detailSeries ?: return
-        val back = headerButton("‹ Back to series") {
-            detailSeries = null
-            detailInfo = null
-            focusedKey = null
-            rebuild()
-        }
+        val back = headerButton("‹ Back to library") { onBackPressed() }
         box.addView(back)
 
         val title = TextView(this)
@@ -831,7 +845,7 @@ class IptvActivity : Activity() {
     }
 
     private fun episodeResumeKey(series: IptvLogic.SeriesItem, ep: IptvLogic.Episode): String =
-        IptvLogic.resumeKey(IptvLogic.KIND_EPISODE, IptvLogic.SRC_XTREAM, ep.id)
+        IptvLogic.resumeKey(IptvLogic.KIND_EPISODE, series.source, ep.id)
 
     private fun episodeRow(
         series: IptvLogic.SeriesItem,
@@ -947,7 +961,7 @@ class IptvActivity : Activity() {
                             openSeries(
                                 s ?: IptvLogic.SeriesItem(
                                     fav.id.toLongOrNull() ?: 0L, fav.name, fav.icon,
-                                    fav.catKey.substringAfterLast(':'), "", "", ""
+                                    fav.catKey.substringAfter(':').substringAfter(':'), "", "", "", source=fav.source
                                 )
                             )
                             rebuild()
@@ -1025,7 +1039,7 @@ class IptvActivity : Activity() {
             PlayerActivity.intent(
                 this,
                 PlayItem(
-                    kind = IptvLogic.KIND_VOD, source = IptvLogic.SRC_XTREAM,
+                    kind = IptvLogic.KIND_VOD, source = vod.source, directUrl = vod.directUrl,
                     id = vod.id.toString(), title = vod.name, icon = vod.icon,
                     meta = vod.categoryName, ext = vod.ext, catKey = vod.catKey
                 )
@@ -1034,18 +1048,14 @@ class IptvActivity : Activity() {
     }
 
     private fun playEpisode(series: IptvLogic.SeriesItem, ep: IptvLogic.Episode) {
-        PlayQueue.set(emptyList(), 0)
-        startActivity(
-            PlayerActivity.intent(
-                this,
-                PlayItem(
-                    kind = IptvLogic.KIND_EPISODE, source = IptvLogic.SRC_XTREAM,
-                    id = ep.id, title = "${series.name} · S${ep.season} E${ep.num}",
-                    icon = series.cover, meta = ep.title, ext = ep.ext,
-                    catKey = series.catKey, seriesId = series.id
-                )
-            )
-        )
+        val entries = detailInfo?.seasons.orEmpty().flatMap { it.episodes }.ifEmpty { listOf(ep) }.map { e ->
+            PlayItem(IptvLogic.KIND_EPISODE,series.source,e.id,"${series.name} · S${e.season} E${e.num}",
+                series.cover,e.title,e.ext,series.catKey,e.directUrl,series.id)
+        }
+        val index = entries.indexOfFirst { it.id == ep.id }
+        if (index < 0) return
+        PlayQueue.set(entries,index)
+        startActivity(PlayerActivity.intent(this,entries[index]))
     }
 
     /** The catch-up item for a channel right now, or null (mirrors PlayerActivity's rule). */

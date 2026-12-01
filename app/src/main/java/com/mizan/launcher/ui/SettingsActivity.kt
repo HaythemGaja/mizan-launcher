@@ -3,6 +3,7 @@ package com.mizan.launcher.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -17,6 +18,8 @@ import android.widget.Toast
 import com.mizan.launcher.MainActivity
 import com.mizan.launcher.core.Folder
 import com.mizan.launcher.core.LayoutData
+import com.mizan.launcher.core.SettingsDpad
+import com.mizan.launcher.core.SettingsSearch
 import com.mizan.launcher.core.SettingsFit
 import com.mizan.launcher.core.SortGrab
 import com.mizan.launcher.core.SettingsNavMachine
@@ -111,28 +114,13 @@ class SettingsActivity : Activity() {
     // ------------------------------------------------ two-column state
 
     /** Category ids + titles, in left-column order (v1.5 reorganization). */
-    private val categories: List<Pair<String, String>> = listOf(
-        "home" to "Home & launcher",
-        "look" to "Look & wallpaper",
-        "homescreen" to "Home screen",
-        "sortsections" to "Sort sections",
-        "statusbar" to "Status bar",
-        "weather" to "Weather",
-        "lockprofiles" to "Lock & profiles",
-        "nowplaying" to "Now playing",
-        "tracker" to "Media tracker",
-        "iptv" to "IPTV",
-        "tvtown" to "TV Town",
-        "data" to "Data & about",
-        "phoneremote" to "Phone remote"
-    )
+    private val categories = SettingsSearch.entries.map { it.id to it.title }
 
     /** v1.6: one glyph per category in the nav list (visual anchors). */
     private val categoryGlyphs: Map<String, String> = mapOf(
         "home" to "🏠", "look" to "🎨", "homescreen" to "▦", "sortsections" to "↕",
         "statusbar" to "🕐",
         "weather" to "🌦", "lockprofiles" to "🔒", "nowplaying" to "♪",
-        "tracker" to "🎬",
         "iptv" to "📺", "tvtown" to "🏙", "data" to "💾",
         "phoneremote" to "📱"
     )
@@ -146,7 +134,6 @@ class SettingsActivity : Activity() {
         "statusbar" to "The top bar: clock, date, weather, quick tiles",
         "weather" to "Location and units for the home weather",
         "lockprofiles" to "Arrow pattern, app locks, profiles, Guest",
-        "tracker" to "Your shows and movies: library, TMDB, watched state",
         "nowplaying" to "What's playing in other apps, shown at home",
         "iptv" to "Your IPTV account, playlist, and catalogues",
         "tvtown" to "Discover, movies, sports and tools from TV Town — on your IPTV library",
@@ -159,7 +146,7 @@ class SettingsActivity : Activity() {
         const val CARD_HEADER_TAG = "cardHeader"
 
         /** Fail-open fallback for [appVersionLabel] — see its doc. */
-        const val VERSION_FALLBACK = "3.24"
+        const val VERSION_FALLBACK = "4.0"
     }
 
     /**
@@ -171,8 +158,8 @@ class SettingsActivity : Activity() {
 
     private lateinit var nav: SettingsNavMachine
 
-    /** Which column currently holds focus (SettingsNavMachine.COLUMN_*). */
-    private var focusedPane: Int = SettingsNavMachine.COLUMN_LEFT
+    private var searchFocused = false
+    private var replacingContent = false
 
     /** Last focused control title per category id (focus memory). */
     private val detailFocusMemory = mutableMapOf<String, String>()
@@ -320,9 +307,9 @@ class SettingsActivity : Activity() {
         val deep = saved?.getString("settings.category") ?: intent.getStringExtra("category")
         val deepIdx = categories.indexOfFirst { it.first == deep }
         if (deepIdx >= 0) nav.select(deepIdx)
-        focusedPane = saved?.getInt("settings.pane", SettingsNavMachine.COLUMN_LEFT)
-            ?: SettingsNavMachine.COLUMN_LEFT
-        nav.noteFocus(focusedPane)
+        val initialPane = if (deepIdx >= 0) SettingsNavMachine.COLUMN_RIGHT else SettingsNavMachine.COLUMN_LEFT
+        nav.noteFocus(saved?.getInt("settings.pane", initialPane) ?: initialPane)
+        searchFocused = saved?.getBoolean("settings.search") == true
         showingMakeHome = saved?.getBoolean("settings.setup", false) ?: false
         categories.forEach { (id, _) ->
             saved?.getString("settings.focus.$id")?.let { detailFocusMemory[id] = it }
@@ -338,7 +325,8 @@ class SettingsActivity : Activity() {
         super.onSaveInstanceState(outState)
         if (!entered || !::nav.isInitialized) return
         outState.putString("settings.category", nav.selectedId)
-        outState.putInt("settings.pane", focusedPane)
+        outState.putInt("settings.pane", nav.focusColumn)
+        outState.putBoolean("settings.search", searchFocused)
         outState.putBoolean("settings.setup", showingMakeHome)
         detailFocusMemory.forEach { (id, title) -> outState.putString("settings.focus.$id", title) }
         detailFocusIndexMemory.forEach { (id, index) -> outState.putInt("settings.index.$id", index) }
@@ -352,6 +340,11 @@ class SettingsActivity : Activity() {
         // not pass through here without a finish in between).
         entered = false
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (entered) rebuild()
     }
 
     override fun onResume() {
@@ -375,7 +368,7 @@ class SettingsActivity : Activity() {
             val root = window?.decorView ?: return
             if (root.findFocus() == null) {
                 try {
-                    restoreFocus(root)
+                    restoreFocus()
                 } catch (e: Exception) {
                     // The net itself must never crash Settings.
                 }
@@ -422,7 +415,10 @@ class SettingsActivity : Activity() {
 
         // v1.3: every size derives from the actual window.
         val dm = resources.displayMetrics
-        metrics = SettingsFit.compute(dm.widthPixels, dm.heightPixels, dm.density)
+        val config = resources.configuration
+        val width = if (config.screenWidthDp > 0) Ui.dp(this, config.screenWidthDp) else dm.widthPixels
+        val height = if (config.screenHeightDp > 0) Ui.dp(this, config.screenHeightDp) else dm.heightPixels
+        metrics = SettingsFit.compute(width, height, dm.density)
         val stacked = metrics.stacked
 
         val root = LinearLayout(this)
@@ -439,6 +435,7 @@ class SettingsActivity : Activity() {
             root.addView(navPane)
         } else {
             val scroller = ScrollView(this)
+            scroller.isFocusable = false
             scroller.isFillViewport = true
             scroller.addView(navPane)
             scroller.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, metrics.leftPaneWidthDp), -1)
@@ -447,6 +444,7 @@ class SettingsActivity : Activity() {
         }
 
         val detailScroll = ScrollView(this)
+        detailScroll.isFocusable = false
         detailScroll.isFillViewport = true
         val detail = LinearLayout(this)
         detail.orientation = LinearLayout.VERTICAL
@@ -468,8 +466,13 @@ class SettingsActivity : Activity() {
 
         detailContent = detail
         renderDetail()
-        setContentView(root)
-        restoreFocus(root)
+        replacingContent = true
+        try {
+            setContentView(root)
+        } finally {
+            replacingContent = false
+        }
+        restoreFocus()
     }
 
     /** Replace only the selected page; keep the category strip and its focus intact. */
@@ -497,52 +500,38 @@ class SettingsActivity : Activity() {
         val changed = nav.select(index)
         if (changed) com.mizan.launcher.data.DiagLog.note("settings page: ${nav.selectedId}")
         if (nav.selectedId != "home") showingMakeHome = false
-        if (changed || renderedCategory != nav.selectedId) renderDetail()
+        if (changed || renderedCategory != nav.selectedId) {
+            replacingContent = true
+            try {
+                renderDetail()
+            } finally {
+                replacingContent = false
+            }
+        }
         navRows.forEachIndexed { i, row -> applyNavRowStyle(row, i, row.hasFocus()) }
         if (enterDetail) {
             nav.enterDetail()
-            focusedPane = SettingsNavMachine.COLUMN_RIGHT
-            restoreFocus(window.decorView)
+            searchFocused = false
+            restoreFocus()
         }
     }
 
-    /** After a rebuild, put focus back where the user was (see class doc). */
-    private fun restoreFocus(root: View) {
-        root.post {
-            if (!root.isAttachedToWindow || isFinishing || isDestroyed) return@post
-            try {
-                var placed = false
-                if (focusedPane == SettingsNavMachine.COLUMN_RIGHT) {
-                    val remembered = detailFocusMemory[nav.selectedId]
-                    // v2.8: title hit → that row; title GONE (the
-                    // row removed itself) → the row now sitting at
-                    // the remembered index (the nearest row), and
-                    // only then the page top.
-                    val rememberedIndex = detailFocusIndexMemory[nav.selectedId]
-                    val target = detailFocusable.firstOrNull { it.tag == remembered && it.isShown }
-                        ?: rememberedIndex?.takeIf { detailFocusable.isNotEmpty() }?.let {
-                            detailFocusable.getOrNull(it.coerceIn(0, detailFocusable.size - 1))
-                        }
-                        ?: detailFocusable.firstOrNull()
-                    if (target != null) {
-                        target.requestFocus()
-                        scrollIntoView(target)
-                        placed = true
-                    } else {
-                        // No detail controls (shouldn't happen) — fall back to the list.
-                        focusedPane = SettingsNavMachine.COLUMN_LEFT
-                    }
-                }
-                if (!placed) {
-                    nav.backToList()
-                    val row = navRows.getOrNull(nav.selectedIndex)
-                    row?.requestFocus()
-                    if (row != null) scrollIntoView(row)
-                }
-            } catch (e: Exception) {
-                // Focus placement must never crash Settings.
+    private fun rememberedControl(): View? {
+        if (detailFocusable.isEmpty()) return null
+        val id = nav.selectedId
+        val index = (detailFocusIndexMemory[id] ?: 0).coerceIn(detailFocusable.indices)
+        return detailFocusable.firstOrNull { it.tag == detailFocusMemory[id] } ?: detailFocusable[index]
+    }
+
+    private fun restoreFocus() {
+        if (nav.inDetail) {
+            val target = rememberedControl()
+            if (target != null) {
+                target.requestFocus()
+                return
             }
         }
+        if (searchFocused) searchButton?.requestFocus() else focusNavList()
     }
 
     /**
@@ -554,6 +543,7 @@ class SettingsActivity : Activity() {
     private fun scrollIntoView(view: View) {
         view.post {
             try {
+                if (!view.isAttachedToWindow || !view.hasFocus()) return@post
                 view.requestRectangleOnScreen(
                     android.graphics.Rect(0, 0, view.width, view.height), false
                 )
@@ -608,8 +598,17 @@ class SettingsActivity : Activity() {
             }
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
-        input.setOnEditorActionListener { _, _, _ ->
-            if (matches.isNotEmpty()) { openResult(0); true } else false
+        input.setOnKeyListener { _, key, event ->
+            if (key == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN && matches.isNotEmpty()) {
+                results.requestFocus()
+                results.setSelection(0)
+                true
+            } else false
+        }
+        input.setOnEditorActionListener { _, action, event ->
+            val submit = action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+            if (submit && matches.isNotEmpty()) { openResult(0); true } else false
         }
         dialog.setOnShowListener { input.requestFocus() }
         dialog.show()
@@ -656,8 +655,8 @@ class SettingsActivity : Activity() {
         search.isClickable = true
         search.background = Ui.tileBackground(accent, false, 12, this)
         Ui.focusLift(search, accent, 12) { focused ->
-            if (focused) {
-                focusedPane = SettingsNavMachine.COLUMN_LEFT
+            if (focused && !replacingContent) {
+                searchFocused = true
                 nav.backToList()
             }
         }
@@ -685,6 +684,7 @@ class SettingsActivity : Activity() {
         navRows = rows
         if (stacked) {
             val scroller = android.widget.HorizontalScrollView(this)
+            scroller.isFocusable = false
             // Re-wrap: horizontal strip scrolls sideways on narrow windows.
             (list.parent as? LinearLayout)?.removeView(list)
             scroller.addView(list)
@@ -719,25 +719,11 @@ class SettingsActivity : Activity() {
         applyNavRowStyle(tv, index, focused = false)
         Ui.focusLift(tv, accent, 12) { hasFocus ->
             applyNavRowStyle(tv, index, hasFocus)
-            if (hasFocus) {
+            if (hasFocus && !replacingContent) {
+                searchFocused = false
+                nav.backToList()
+                if (nav.selectedIndex != index) selectCategory(index, enterDetail = false)
                 scrollIntoView(tv)
-                focusedPane = SettingsNavMachine.COLUMN_LEFT
-                nav.noteFocus(SettingsNavMachine.COLUMN_LEFT)
-                if (nav.selectedIndex != index) {
-                    // Posted, not synchronous: swapping the whole view
-                    // hierarchy from inside a focus-change dispatch is
-                    // fragile; a frame later is indistinguishable.
-                    tv.post {
-                        // v2.8 nav audit: only act if this row
-                        // STILL holds focus — fast D-pad travel
-                        // queues several of these posts, and a
-                        // stale one re-selected an older category
-                        // and yanked focus back mid-navigation.
-                        if (tv.isAttachedToWindow && tv.hasFocus() && nav.selectedIndex != index) {
-                            selectCategory(index, enterDetail = false)
-                        }
-                    }
-                }
             }
         }
         tv.setOnClickListener {
@@ -770,56 +756,41 @@ class SettingsActivity : Activity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // Behind the entry-gate prompt there is no UI to navigate.
         if (!entered) return super.dispatchKeyEvent(event)
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            // v3.4 (ask 50): while a sort grab is active, the
-            // D-pad drives the grabbed row instead of focus:
-            // up/down moves it live, OK drops it. LEFT leaves
-            // the page AND cancels the grab (snapshot restored)
-            // before the normal LEFT handling runs below. Back
-            // is handled in onBackPressed (same cancel).
-            if (sortGrab != null) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP -> {
-                        sortGrabMove(-1)
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        sortGrabMove(+1)
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        sortGrabDrop()
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> sortGrabCancel()
-                }
-            }
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_SEARCH -> {
-                    showSettingsSearch()
+        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
+        val key = event.keyCode
+        if (sortGrab != null) {
+            when (key) {
+                KeyEvent.KEYCODE_DPAD_UP -> { sortGrabMove(-1); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { sortGrabMove(+1); return true }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (event.repeatCount == 0) sortGrabDrop()
                     return true
                 }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (metrics.stacked && focusedPane == SettingsNavMachine.COLUMN_LEFT &&
-                        currentFocus !== searchButton) {
-                        selectCategory(navRows.indexOfFirst { it === currentFocus }.takeIf { it >= 0 } ?: nav.selectedIndex, true)
-                        return true
-                    }
-                }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (!metrics.stacked && focusedPane == SettingsNavMachine.COLUMN_LEFT &&
-                        currentFocus !== searchButton) {
-                        selectCategory(navRows.indexOfFirst { it === currentFocus }.takeIf { it >= 0 } ?: nav.selectedIndex, true)
-                        return true
-                    }
-                }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (!metrics.stacked && focusedPane == SettingsNavMachine.COLUMN_RIGHT) {
-                        focusNavList()
-                        return true
-                    }
+                    sortGrabCancel()
+                    focusNavList()
+                    return true
                 }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_SEARCH -> return true
             }
+        }
+        if (key == KeyEvent.KEYCODE_SEARCH) {
+            if (event.repeatCount == 0) showSettingsSearch()
+            return true
+        }
+        val direction = when (key) {
+            KeyEvent.KEYCODE_DPAD_UP -> SettingsDpad.Direction.UP
+            KeyEvent.KEYCODE_DPAD_DOWN -> SettingsDpad.Direction.DOWN
+            KeyEvent.KEYCODE_DPAD_LEFT -> SettingsDpad.Direction.LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> SettingsDpad.Direction.RIGHT
+            else -> return super.dispatchKeyEvent(event)
+        }
+        val focus = currentFocus
+        val target = SettingsDpad.target<View>(direction, metrics.stacked, focus, searchButton,
+            navRows, navRows.getOrNull(nav.selectedIndex), detailFocusable, rememberedControl())
+        if (target != null) {
+            if (target !== focus) target.requestFocus()
+            return true
         }
         return super.dispatchKeyEvent(event)
     }
@@ -827,7 +798,7 @@ class SettingsActivity : Activity() {
     /** Move focus back to the selected category row in the left column. */
     private fun focusNavList() {
         nav.backToList()
-        focusedPane = SettingsNavMachine.COLUMN_LEFT
+        searchFocused = false
         val row = navRows.getOrNull(nav.selectedIndex)
         row?.requestFocus()
         if (row != null) scrollIntoView(row)
@@ -853,7 +824,7 @@ class SettingsActivity : Activity() {
             sortGrabCancel()
             return
         }
-        if (focusedPane == SettingsNavMachine.COLUMN_RIGHT || nav.inDetail) {
+        if (nav.inDetail) {
             focusNavList()
             return
         }
@@ -876,7 +847,6 @@ class SettingsActivity : Activity() {
             "weather" -> buildWeatherDetail(content)
             "lockprofiles" -> buildLockProfilesDetail(content)
             "nowplaying" -> buildNowPlayingDetail(content)
-            "tracker" -> buildTrackerDetail(content)
             "iptv" -> buildIptvDetail(content)
             "tvtown" -> buildTvTownDetail(content)
             "data" -> buildDataDetail(content)
@@ -1340,83 +1310,10 @@ class SettingsActivity : Activity() {
     }
 
     /** Data & about (v1.5): the v1.4 Backup and Safe mode categories merged. */
-    /**
-     * v3.16: "Media tracker" — the app's headline feature finally has a
-     * home in Settings. Before this, the TMDB key lived under "Data &
-     * about" next to backup/restore, and the library could not be
-     * re-imported at all without clearing app data.
-     *
-     * Everything here is read-only or explicitly user-triggered; the
-     * import runs on a worker thread (it is IPC to the tracker app) and
-     * reports its outcome in a toast, never a silent no-op.
-     */
-    private fun buildTrackerDetail(content: LinearLayout) {
-        content.addView(header("Your library"))
-        content.addView(info(com.mizan.launcher.data.TrackerClient.libraryDiag(this)))
-        content.addView(row(
-            "Re-import from the tracker app",
-            "Ask the tracker app for its current library and replace the local copy"
-        ) {
-            toast("Importing…")
-            Thread {
-                val result = com.mizan.launcher.data.TrackerClient.reimport(this)
-                runOnUiThread {
-                    val msg = when (result) {
-                        com.mizan.launcher.data.TrackerClient.ImportResult.IMPORTED ->
-                            "Library imported"
-                        com.mizan.launcher.data.TrackerClient.ImportResult.STORE_CURRENT ->
-                            "The library is already up to date"
-                        com.mizan.launcher.data.TrackerClient.ImportResult.NO_PROVIDER ->
-                            "The tracker app isn't installed — keeping the local copy"
-                        com.mizan.launcher.data.TrackerClient.ImportResult.NO_DATA ->
-                            "The tracker app has no library to share yet"
-                    }
-                    toast(msg)
-                    rebuild()
-                }
-            }.start()
-        })
-        content.addView(row("Open My Library", "All your shows and movies, with their watched progress") {
-            try {
-                startActivity(Intent(this, LibraryActivity::class.java))
-            } catch (e: Exception) {
-                failOpen("openLibrary", e)
-            }
-        })
-        content.addView(row("Sort home rows", "Reorder, hide or show the tracker rows on the home screen") {
-            openCategory("sortsections")
-        })
-
-        // v2.6: the launcher's OWN TMDB key (optional). TMDB reads
-        // normally go through the tracker app (its key never leaves
-        // the tracker); when the proxy fails, a key saved here lets
-        // Sreeb call TMDB directly as a fallback. Same hygiene as
-        // the IPTV credentials: stored only in prefs — never in
-        // backups, diagnostics or logs — and shown as set/not-set.
-        content.addView(header("TMDB"))
-        content.addView(info("Optional. Sreeb reads TMDB through the tracker app first; if that fails, a key saved here lets Sreeb reach TMDB directly instead. It's stored only on this TV — never in backups, diagnostics or logs. Leave it empty to clear it."))
-        content.addView(row("TMDB API key", if (prefs.tmdbKey.isEmpty()) "Not set" else "Set") {
-            KeyboardDialog.show(this, "TMDB API key", accent, prefs.tmdbKey, 80, symbols = true, masked = true) { text ->
-                prefs.tmdbKey = text.trim()
-                rebuild()
-            }
-        })
-
-        content.addView(header("Watched state"))
-        content.addView(info(
-            "Marks live on this TV, per profile: an episode you mark watched stays watched " +
-                "even if the tracker app is removed, and season marks are stored the same way. " +
-                "Backups carry them with the rest of your settings."
-        ))
-    }
-
-    /** Jump the two-column nav to another category and render it. */
     private fun openCategory(id: String) {
         val idx = categories.indexOfFirst { it.first == id }
         if (idx < 0) return
-        nav.select(idx)
-        nav.enterDetail()
-        rebuild()
+        selectCategory(idx, enterDetail = true)
     }
 
     /** tvtown-merge Phase 1: open one town screen, fail-open like every other row. */
@@ -1441,10 +1338,9 @@ class SettingsActivity : Activity() {
     private fun buildTvTownDetail(content: LinearLayout) {
         content.addView(header("TV Town"))
         content.addView(info(
-            "Screens from TV Town, merged into Sreeb. Discover and the title pages browse " +
-                "your IPTV library and play through Sreeb's IPTV player — not Netflix, " +
-                "Prime Video or other streaming apps."
+            "TV Town uses your IPTV library for its home, discovery shelves and player."
         ))
+        content.addView(row("TV Town home", "Open the cinematic home with your IPTV shelves") { openTown(CinemaHomeActivity::class.java) })
         content.addView(row("Discover", "Browse your IPTV library: movies and series, top rated and genres") {
             openTown(com.nareshjagriya.tvtown.DiscoverActivity::class.java)
         })
@@ -1604,19 +1500,7 @@ class SettingsActivity : Activity() {
 
     private fun buildStatusBarDetail(content: LinearLayout) {
         content.addView(header("Status bar"))
-        // v3.18: the Clean Tracker home uses fixed minimal chrome —
-        // these toggles don't affect it. They still apply to the
-        // TV and Watch homes, so the page stays (with this note)
-        // rather than hiding settings that matter elsewhere.
-        if (com.mizan.launcher.core.HomeStyle.isClean(prefs.homeStyle)) {
-            content.addView(info("The Clean Tracker home uses fixed minimal chrome — these status-bar toggles don't affect it. They still apply to the TV and Watch homes."))
-        }
-        // tvtown-merge Phase 2 (v3.24): the Cinema home draws TV
-        // Town's own top bar (clock, date, weather, Search) — the
-        // same note as Clean's.
-        if (com.mizan.launcher.core.HomeStyle.isCinema(prefs.homeStyle)) {
-            content.addView(info("The Cinema home (TV Town) draws its own top bar — these status-bar toggles don't affect it. They still apply to the TV and Watch homes."))
-        }
+        if (prefs.homeStyle=="cinema") content.addView(info("These controls apply to Compact TV. The Cinema top bar can be customized in TV Town."))
         val sb = layout.statusBar
         content.addView(toggleRow("Show status bar", sb.showBar, "Off = clean Apple-TV style, no top bar at all") { updateStatusBar { c -> c.copy(showBar = it) } })
         content.addView(toggleRow(
@@ -1627,7 +1511,7 @@ class SettingsActivity : Activity() {
             prefs.glassLook = it
             rebuild()
         })
-        content.addView(toggleRow("Sticky status bar", prefs.stickyStatusBar, "The bar stays pinned at the top while the home scrolls — in the TV, Watch and IPTV views") {
+        content.addView(toggleRow("Sticky status bar", prefs.stickyStatusBar, "The bar stays pinned at the top while the home scrolls") {
             prefs.stickyStatusBar = it
             rebuild()
         })
@@ -1694,139 +1578,12 @@ class SettingsActivity : Activity() {
             pickFrom(listOf("4", "5", "6", "7", "8"), prefs.columns.toString()) { prefs.columns = it.toInt(); rebuild() }
         })
 
-        // v2.0: Tracker-view section controls (per profile; the codec
-        // is core/TrackerSections). Placed in this category because it
-        // sits next to the Home style picker it belongs to. The hero
-        // is always first when shown; the other sections reorder.
-        content.addView(header("Library sections"))
-        content.addView(info("Only applies when Home style is Watch. A section with nothing in it never appears, even when switched on. When Home style is TV, these toggles change nothing — use Home screen rows instead. When Home style is Clean Tracker, the fixed Hero › Up Next › Missed › For You order applies instead of these toggles. When Home style is Cinema, TV Town's own shelves (Continue › Up Next › Missed › Watchlist) apply instead — the same library data, Town's fixed order."))
-        val sectionsCfg = prefs.trackerSectionsConfig()
-        val ts = com.mizan.launcher.core.TrackerSections
-        content.addView(toggleRow(
-            "Section: Hero", ts.isShown(sectionsCfg, ts.HERO),
-            "The big featured title at the top — always first when shown"
-        ) { shown ->
-            prefs.setTrackerSectionsConfig(ts.setShown(prefs.trackerSectionsConfig(), ts.HERO, shown))
-            rebuild()
-        })
-        for (key in sectionsCfg.order) {
-            content.addView(toggleRow(
-                "Section: ${ts.label(key)}", ts.isShown(sectionsCfg, key), ""
-            ) { shown ->
-                prefs.setTrackerSectionsConfig(
-                    ts.setShown(prefs.trackerSectionsConfig(), key, shown)
-                )
-                rebuild()
-            })
-        }
-        content.addView(row(
-            "Reorder library sections…",
-            sectionsCfg.order.joinToString(" › ") { ts.label(it) }
-        ) { trackerSectionOrder() })
     }
 
-    /**
-     * v3.1 (ask 41): "Sort home sections" — one page for the
-     * ACTIVE home style, reusing the existing order stores only
-     * (no second store is invented): Tracker/Watch via
-     * TrackerSections (order + hidden, per profile), TV via
-     * LayoutStore rowOrder + rowVisible, IPTV via LayoutStore for
-     * its favorites/apps rows only — catalogue rows follow the
-     * IPTV store order and have no user sort store, so the page
-     * says so instead of offering fake controls. Each row is a
-     * D-pad row (the row() helper: focusable, scroll-into-view,
-     * focus memory per the v2.8 rules); tapping it opens the
-     * Move up / Move down / Hide-or-Show dialog (the rowOptions
-     * idiom). Every action persists at once and rebuilds the
-     * page, so the home picks it up on return. The existing
-     * hold-OK hide controls keep working — they edit the same
-     * stores.
-     */
     private fun buildSortSectionsDetail(content: LinearLayout) {
-        val ts = com.mizan.launcher.core.TrackerSections
-        val hs = com.mizan.launcher.core.HomeStyle
         content.addView(header("Sort home sections"))
-        when {
-            // tvtown-merge Phase 2 (v3.24): the Cinema home's
-            // shelves are TV Town's own fixed sequence (hero,
-            // dock, then Continue / Up Next / Missed / Watchlist
-            // on Down) — nothing to sort here either; the
-            // TV/Watch stores below are untouched, so switching
-            // back restores those homes' own order.
-            hs.isCinema(prefs.homeStyle) -> {
-                content.addView(info(
-                    "Home style: Cinema — TV Town's home has a fixed layout: the hero, " +
-                        "your favorite apps in the dock, and Continue watching, Up Next, " +
-                        "Missed and My Watchlist on Down from the dock. Nothing to sort here."
-                ))
-            }
-            // v3.18: the Clean Tracker home has a fixed layout —
-            // nothing to sort. The page says so instead of
-            // offering controls that change nothing; the TV/Watch
-            // stores below are untouched, so switching back
-            // restores those homes' own order.
-            hs.isClean(prefs.homeStyle) -> {
-                content.addView(info(
-                    "Home style: Clean Tracker — a fixed layout: Hero, Up Next, Missed, " +
-                        "For You, then the app dock. Nothing to sort here."
-                ))
-            }
-            hs.isWatch(prefs.homeStyle) -> {
-                val cfg = prefs.trackerSectionsConfig()
-                content.addView(info(
-                    "Home style: ${homeStyleLabel()} — tap a section, then Move up, " +
-                        "Move down, or Hide/Show. Changes apply at once. Hold OK on a " +
-                        "row to grab it, then D-pad up/down to move it, OK to drop, " +
-                        "Back to cancel."
-                ))
-                if (sortGrabKey != null && sortGrabBranch == "tracker") {
-                    content.addView(info(
-                        "Holding “${ts.label(sortGrabKey!!)}” — D-pad up/down moves it, " +
-                            "OK drops it, Back cancels."
-                    ))
-                }
-                content.addView(row(
-                    "Hero — ${if (ts.isShown(cfg, ts.HERO)) "Shown" else "Hidden"}",
-                    "Always first when shown — Hide/Show only"
-                ) {
-                    sortSectionDialog(ts.label(ts.HERO), canMove = false,
-                        shown = ts.isShown(cfg, ts.HERO)) { action ->
-                        applyTrackerSortAction(ts.HERO, action)
-                    }
-                })
-                for ((i, key) in cfg.order.withIndex()) {
-                    val held = sortGrabKey == key && sortGrabBranch == "tracker"
-                    val tv = row(
-                        "${i + 1}. ${ts.label(key)} — " +
-                            if (ts.isShown(cfg, key)) "Shown" else "Hidden",
-                        if (held) "◉ Held — D-pad up/down to move, OK to drop, Back to cancel"
-                        else "Tap for options — hold OK to grab"
-                    ) {
-                        sortSectionDialog(ts.label(key), canMove = true,
-                            shown = ts.isShown(cfg, key)) { action ->
-                            applyTrackerSortAction(key, action)
-                        }
-                    }
-                    tv.setOnLongClickListener {
-                        sortGrabStart(key, "tracker")
-                        true
-                    }
-                    if (held) tv.background = Ui.tileBackground(accent, true, 12, this)
-                    content.addView(tv)
-                }
-            }
-            // v3.9: the IPTV branch is gone — the IPTV home
-            // style no longer exists (stored "iptv" profiles
-            // normalize to Watch, whose sort page is the
-            // Watch branch above). IPTV rows are not sorted
-            // here; the IPTV browser keeps its own order.
-            else -> {
-                content.addView(info(
-                    "Home style: TV — tap a row, then Move up, Move down, or " +
-                        "Hide/Show. Changes apply at once. Hold OK on a row to " +
-                        "grab it, then D-pad up/down to move it, OK to drop, " +
-                        "Back to cancel."
-                ))
+        if (prefs.homeStyle=="cinema") content.addView(info("Cinema follows the order of the IPTV shelves. App, folder and input rows appear in Compact TV."))
+        content.addView(info("Choose a row to move or hide it. Hold OK to move it using the D-pad."))
                 val effectiveOrder = com.mizan.launcher.core.RowOrder.normalize(layout.rowOrder)
                 if (effectiveOrder != layout.rowOrder) {
                     layout.rowOrder.clear()
@@ -1865,8 +1622,6 @@ class SettingsActivity : Activity() {
                     if (held) tv.background = Ui.tileBackground(accent, true, 12, this)
                     content.addView(tv)
                 }
-            }
-        }
     }
 
     /** One sort dialog's outcome (ask 41). */
@@ -1915,7 +1670,6 @@ class SettingsActivity : Activity() {
     private fun sortGrabStart(key: String, branch: String) {
         if (sortGrab != null) return
         val order = when (branch) {
-            "tracker" -> prefs.trackerSectionsConfig().order
             "tv" -> layout.rowOrder.toList()
             else -> return
         }
@@ -1934,9 +1688,6 @@ class SettingsActivity : Activity() {
         if (moved == state) return
         sortGrab = moved
         when (sortGrabBranch) {
-            "tracker" -> prefs.setTrackerSectionsConfig(
-                prefs.trackerSectionsConfig().copy(order = moved.order)
-            )
             "tv" -> {
                 layout.rowOrder.clear()
                 layout.rowOrder.addAll(moved.order)
@@ -1962,9 +1713,6 @@ class SettingsActivity : Activity() {
         val key = sortGrabKey ?: return
         val branch = sortGrabBranch
         when (branch) {
-            "tracker" -> prefs.setTrackerSectionsConfig(
-                prefs.trackerSectionsConfig().copy(order = state.snapshot)
-            )
             "tv" -> {
                 layout.rowOrder.clear()
                 layout.rowOrder.addAll(state.snapshot)
@@ -1980,15 +1728,7 @@ class SettingsActivity : Activity() {
 
     /** The sort-page row title for [key] under the CURRENT store (position + label + shown). */
     private fun sortGrabRowTitle(key: String, branch: String): String? {
-        val ts = com.mizan.launcher.core.TrackerSections
         return when (branch) {
-            "tracker" -> {
-                val cfg = prefs.trackerSectionsConfig()
-                val i = cfg.order.indexOf(key)
-                if (i < 0) null
-                else "${i + 1}. ${ts.label(key)} — " +
-                    if (ts.isShown(cfg, key)) "Shown" else "Hidden"
-            }
             "tv" -> {
                 val i = layout.rowOrder.indexOf(key)
                 if (i < 0) null
@@ -2005,153 +1745,23 @@ class SettingsActivity : Activity() {
         detailFocusable.firstOrNull { it.tag == title }?.requestFocus()
     }
 
-    /** Apply one sort action to a Tracker/Watch section (existing store only). */
-    private fun applyTrackerSortAction(key: String, action: SortAction) {
-        val ts = com.mizan.launcher.core.TrackerSections
-        when (action) {
-            SortAction.UP -> prefs.setTrackerSectionsConfig(
-                ts.move(prefs.trackerSectionsConfig(), key, -1)
-            )
-            SortAction.DOWN -> prefs.setTrackerSectionsConfig(
-                ts.move(prefs.trackerSectionsConfig(), key, +1)
-            )
-            SortAction.TOGGLE -> prefs.setTrackerSectionsConfig(
-                ts.setShown(
-                    prefs.trackerSectionsConfig(), key,
-                    !ts.isShown(prefs.trackerSectionsConfig(), key)
-                )
-            )
-        }
-        rebuild()
-    }
-
-    /** Move up/down dialog for one Tracker section (v2.0). */
-    private fun trackerSectionOrder() {
-        val ts = com.mizan.launcher.core.TrackerSections
-        val cfg = prefs.trackerSectionsConfig()
-        val labels = cfg.order.map { ts.label(it) }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Reorder library sections")
-            .setItems(labels) { _, which ->
-                val key = cfg.order[which]
-                AlertDialog.Builder(this).setTitle(ts.label(key))
-                    .setItems(arrayOf("Move up", "Move down")) { _, dir ->
-                        prefs.setTrackerSectionsConfig(
-                            ts.move(prefs.trackerSectionsConfig(), key, if (dir == 0) -1 else 1)
-                        )
-                        rebuild()
-                    }
-                    .setNegativeButton("Cancel", null).show()
-            }
-            .setNegativeButton("Cancel", null).show()
-    }
-
-    /** The current home style with its one-line description (v1.7, v1.8, v2.2, v2.3). */
-    private fun homeStyleLabel(): String =
-        if (com.mizan.launcher.data.StartupHealthStore.safeShellArmed) {
-            // v3.3 (ask 46): disclose, never silently accept — the
-            // home is locked to TV while safe mode is on, whatever
-            // style is picked; the exit lives in Data & about.
-            "TV — safe mode is ON: home locked to TV until safe mode exits (Data & about → Exit safe mode)"
-        } else when {
-            com.mizan.launcher.core.HomeStyle.isWatch(prefs.homeStyle) ->
-                "Watch — your library + IPTV playback of your titles"
-            com.mizan.launcher.core.HomeStyle.isClean(prefs.homeStyle) ->
-                "Clean Tracker — hero, Up Next, Missed, For You and a simple app dock, in a fixed layout"
-            // tvtown-merge Phase 2 (v3.24): the Cinema home joins the picker.
-            com.mizan.launcher.core.HomeStyle.isCinema(prefs.homeStyle) ->
-                "Cinema — TV Town's cinematic home with your Sreeb library, IPTV and favorites wired in"
-            // v3.9: no IPTV label anymore — a stored "iptv"
-            // profile normalizes to Watch, so the label
-            // above is what it prints. IPTV lives under
-            // Watch's Live tab, not as its own style.
-            else ->
-                "TV — rows of apps under the hero bar"
-        }
-
-    /**
-     * Home style picker (v1.7, extended v1.8, reworked v2.2): two
-     * described choices, per profile. Switching is presentation-
-     * only — favorites, folders, order and locks are shared, so
-     * nothing is lost either way. (v2.2 removed the iPad style; a
-     * profile still set to it reads as TV — see core/HomeStyle.
-     * v3.9 removed the IPTV style the same way; a profile still
-     * set to it reads as Watch, and IPTV lives under Watch's
-     * Live tab.)
-     */
+    private fun homeStyleLabel() = if (prefs.homeStyle == "tv") "Compact TV" else "TV Town Cinema"
     private fun pickHomeStyle() {
-        // v3.9: IPTV home style removed — picker lists TV / Watch only.
-        // v3.18: Clean Tracker joins — the fixed-layout tracker look.
-        // v3.24 (tvtown-merge Phase 2): Cinema joins — TV Town's
-        // Cinematic Home as a Sreeb home style.
-        val keys = listOf(
-            com.mizan.launcher.core.HomeStyle.TV,
-            com.mizan.launcher.core.HomeStyle.WATCH,
-            com.mizan.launcher.core.HomeStyle.CLEAN,
-            com.mizan.launcher.core.HomeStyle.CINEMA
-        )
-        val labels = arrayOf(
-            "TV — rows of apps under the hero bar",
-            "Watch — your library + IPTV playback of your titles (needs an IPTV account for playback; IPTV live channels live under the Live tab)",
-            "Clean Tracker — hero, Up Next, Missed, For You and a simple app dock, in a fixed layout with no complicated settings",
-            "Cinema — TV Town's cinematic home: an IPTV hero, your Continue / Up Next / Missed shelves and your favorite apps in its dock"
-        )
-        val current = keys.indexOf(prefs.homeStyle).coerceAtLeast(0)
-        val builder = AlertDialog.Builder(this).setTitle("Home style")
-        // v3.3 (ask 46): while safe mode is on, say so in the
-        // picker itself — a picked style is stored and applies
-        // once safe mode exits, but the home stays TV until then.
-        if (com.mizan.launcher.data.StartupHealthStore.safeShellArmed) {
-            builder.setMessage("Safe mode is ON: the home is locked to TV until safe mode exits. " +
-                "Your pick below is still saved and applies once you leave safe mode " +
-                "(Data & about → Exit safe mode and retry normal home).")
+        pickFrom(listOf("Compact TV", "TV Town Cinema"), homeStyleLabel()) {
+            prefs.homeStyle = if (it == "Compact TV") "tv" else "cinema"
+            rebuild()
         }
-        builder
-            .setSingleChoiceItems(labels, current) { dlg, which ->
-                prefs.homeStyle = keys[which]
-                dlg.dismiss()
-                rebuild()
-            }
-            .setNegativeButton("Cancel", null).show()
     }
 
-    /**
-     * Home screen (v1.5): row visibility/order (incl. the Recently
-     * Used toggle — it is the "recents" entry in the rows list),
-     * Hidden apps, and the Folders manager. These lived inside
-     * Theme & wallpaper until v1.4.
-     */
     private fun buildHomeScreenDetail(content: LinearLayout) {
         content.addView(header("Home screen rows"))
-        // v3.17: these rows gate the TV home only — on a Watch home
-        // they change nothing, which used to read as "settings don't
-        // work". Say so in the open instead of hiding the page.
-        if (com.mizan.launcher.core.HomeStyle.isWatch(prefs.homeStyle)) {
-            content.addView(info("These rows are the TV home — they don't affect your Watch home; use Sort sections."))
-        }
-        // v3.18: the Clean Tracker home uses a fixed layout — these
-        // TV rows don't affect it, so the list hides behind this
-        // note instead of offering controls that change nothing.
-        // (The store itself is untouched: switching back to TV
-        // restores the rows exactly.)
-        val cleanStyle = com.mizan.launcher.core.HomeStyle.isClean(prefs.homeStyle)
-        if (cleanStyle) {
-            content.addView(info("The Clean Tracker home uses a fixed layout — these TV rows don't affect it."))
-        }
-        // tvtown-merge Phase 2 (v3.24): the Cinema home is TV
-        // Town's own fixed layout — same treatment as Clean.
-        val cinemaStyle = com.mizan.launcher.core.HomeStyle.isCinema(prefs.homeStyle)
-        if (cinemaStyle) {
-            content.addView(info("The Cinema home (TV Town) uses its own fixed layout — these TV rows don't affect it."))
-        }
-        // Show the EFFECTIVE order — stored orders from older
-        // versions gain the new rows at their canonical positions, and
-        // the normalized order is what row options below edit.
+        if(prefs.homeStyle=="cinema") content.addView(info("Cinema uses the IPTV shelf switches. Launcher app rows appear in Compact TV."))
         val effectiveOrder = com.mizan.launcher.core.RowOrder.normalize(layout.rowOrder)
         if (effectiveOrder != layout.rowOrder) {
             layout.rowOrder.clear()
             layout.rowOrder.addAll(effectiveOrder)
         }
-        if (!cleanStyle && !cinemaStyle) {
+        run {
             for (key in layout.rowOrder) {
                 content.addView(row(rowLabel(key), if (layout.isRowVisible(key)) "Shown — tap for options" else "Hidden — tap for options") {
                     rowOptions(key)
@@ -2170,7 +1780,6 @@ class SettingsActivity : Activity() {
                 catch (e: Exception) { failOpen("usageAccessSettings", e) }
             })
         }
-        content.addView(info("Live TV reads the TV's tuner channel list when the system allows it — on many TVs that permission is reserved, the row stays hidden, and Diagnostics shows why (“live tv:”)."))
 
         content.addView(header("Apps & folders"))
         content.addView(row("Hidden apps", "${layout.hidden.size} hidden") { hiddenApps() })
@@ -2328,9 +1937,9 @@ class SettingsActivity : Activity() {
         }
         tv.background = Ui.tileBackground(accent, false, 12, this)
         Ui.focusLift(tv, accent, 12) { hasFocus ->
-            if (hasFocus) {
+            if (hasFocus && !replacingContent) {
                 scrollIntoView(tv)
-                focusedPane = SettingsNavMachine.COLUMN_RIGHT
+                searchFocused = false
                 nav.noteFocus(SettingsNavMachine.COLUMN_RIGHT)
                 detailFocusMemory[nav.selectedId] = title
                 // v2.8: the row's index too — restoreFocus's
@@ -2340,8 +1949,8 @@ class SettingsActivity : Activity() {
             }
         }
         tv.setOnClickListener {
-            focusedPane = SettingsNavMachine.COLUMN_RIGHT
-            nav.noteFocus(focusedPane)
+            searchFocused = false
+            nav.enterDetail()
             detailFocusMemory[nav.selectedId] = title
             onClick()
         }
@@ -2354,286 +1963,34 @@ class SettingsActivity : Activity() {
         "mostused" -> "Row: Most Used"
         "folders" -> "Row: Folders"
         "nowplaying" -> "Row: Now Playing"
+        "movies" -> "Row: Movies"
+        "series" -> "Row: TV shows"
         "continue" -> "Row: Continue Watching"
         "inputs" -> "Row: HDMI & Inputs"
         "livetv" -> "Row: Live TV"
         "apps" -> "Row: All Apps"
-        else -> "Row: $key"
+        else -> "Row: "+(com.mizan.launcher.data.IptvShelves.labels[key] ?: key)
     }
 
     private fun diagnosticsText(): String {
-        val diag = MainActivity.DiagCache
-        val lastErr = Prefs.lastError(this)
-        return buildString {
-            append("Diagnostics — profile: ${prefs.currentProfile}, theme: ${Themes.preset(prefs.themeId).name}")
-            append(", apps: ${diag.appsCount}, inputs: ${diag.inputsCount}, watch next: ${diag.watchNextCount}")
-            append(", safe mode: ${if (prefs.safeMode) "on" else "off"}")
-            val isHome = com.mizan.launcher.data.HomeStatus.isDefaultHome(this@SettingsActivity)
-            val watcher = com.mizan.launcher.data.HomeStatus.isWatcherEnabled(this@SettingsActivity)
-            append("\nHome: ${if (isHome) "Sreeb is default" else "not default (current: " +
-                com.mizan.launcher.data.HomeStatus.currentHomePackage(this@SettingsActivity).ifEmpty { "unknown" } + ")"}")
-            append(", watcher: ${if (watcher) "enabled" else "disabled"}" +
-                if (watcher) "" else " (listed in Accessibility as “Sreeb launcher watcher”)")
-            // v3.13: the launcher service's state, next to the watcher's.
-            val launcherSvcDiag = com.mizan.launcher.data.HomeStatus.isLauncherServiceEnabled(this@SettingsActivity)
-            append(", launcher: ${if (launcherSvcDiag) "enabled" else "disabled"}" +
-                if (launcherSvcDiag) "" else " (listed in Accessibility as “Sreeb launcher”)")
-            val relaunches = Prefs.watcherRelaunches(this@SettingsActivity)
-            if (relaunches > 0) {
-                val lastAt = Prefs.watcherLastAt(this@SettingsActivity)
-                val whenText = if (lastAt > 0) {
-                    java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault())
-                        .format(java.util.Date(lastAt))
-                } else "never"
-                append(", watcher relaunches: $relaunches (last: $whenText)")
-            }
-            append("\nStatus bar: ${if (layout.statusBar.showBar) "shown" else "hidden"}" +
-                ", wallpaper: ${wallpaperLabel()}")
-            // v2.8: the startup: line — the cold-start timings
-            // (first frame of the staged shell · the warmed home),
-            // shaped by core/DiagStartup from data/DiagLog's
-            // recorded milestones (persisted across processes).
-            append(
-                "\n" + com.mizan.launcher.core.DiagStartup.line(
-                    com.mizan.launcher.data.DiagLog.startupFirstMs(this@SettingsActivity),
-                    com.mizan.launcher.data.DiagLog.startupFullMs(this@SettingsActivity)
-                )
-            )
-            // v3.0: the startup-health line — the uncleared-start
-            // counter + safe-shell state (core/StartupHealth via
-            // data/StartupHealthStore). Two uncleared starts in a
-            // row arm the shell; a shell that's ON here is the
-            // named signal for a repeating startup crash.
-            append(
-                "\n" + com.mizan.launcher.data.StartupHealthStore
-                    .diagnosticsLine(this@SettingsActivity)
-            )
-            // v3.5 (spec §35): the death proof — what killed the
-            // last process that died mid-startup (trim level +
-            // last stage + before/after first frame), or
-            // "unknown" when it died with no trim warning, or
-            // "none recorded" when the last process survived.
-            // Never fabricated: unknown stays unknown.
-            append(
-                "\n" + com.mizan.launcher.data.DeathStore
-                    .diagLine(this@SettingsActivity)
-            )
-            // v3.5: the cold chain's state — waiting survival /
-            // running: <step> / done / cancelled — so a photo
-            // shows whether the post-survival work finished.
-            append(
-                "\ncold chain: " + com.mizan.launcher.data.ColdChainRunner.diagState
-            )
-            // v1.7: the profile's home style (safe mode renders TV
-            // regardless — noted so a report isn't misread).
-            append("\nhome style: ${prefs.homeStyle}" +
-                if (prefs.safeMode) " (safe mode: tv)" else "")
-            // v3.7: the library: line replaces the v1.9
-            // tracker: line — the launcher IS the tracker
-            // now, so there is no fetch classification to
-            // word it from. Counts only (titles, episode
-            // files, missed items, last local change),
-            // plus whether the one-time import is still
-            // pending. A missing tracker app is never
-            // reported here at all — it is a normal state.
-            // (The memo parse the old line needed is gone
-            // too: libraryDiag reads only the small index.)
-            append(
-                "\nlibrary: " + com.mizan.launcher.data.TrackerClient.libraryDiag(this@SettingsActivity)
-            )
-            // v3.9: the home: line — the last Watch home
-            // build's working set (memo source, raw snap
-            // counts, hero-candidate and Missed-row counts
-            // after filtering, each section's shown-state,
-            // and whether the build was a cold first frame).
-            // This is the line that settles a future
-            // "no hero / no Missed" photo without code
-            // reading: it shows what the home ITSELF saw,
-            // while library: shows what the store holds.
-            // Counts only — never titles or ids.
-            append(
-                "\nhome: " + com.mizan.launcher.data.TrackerClient.lastHomeDiag
-            )
-            // v2.1: the tmdb: line — the last TMDB outcome, so a
-            // details/search failure is diagnosable, incl. bad_path.
-            // v3.7: direct TMDB with the launcher's own key is
-            // the ONLY path now (the tracker proxy is gone) —
-            // the line names the direct outcome and, on
-            // failure, the direct token / that no launcher
-            // key is set.
-            append(
-                "\ntmdb: " + com.mizan.launcher.core.LibraryLogic.tmdbDiagText(
-                    com.mizan.launcher.data.TrackerClient.lastTmdbOutcome(this@SettingsActivity),
-                    com.mizan.launcher.data.TrackerClient.lastTmdbDirect(this@SettingsActivity)
-                )
-            )
-            // v2.0: the live tv: line — the Live TV probe's verdict
-            // (channel count, or exactly why there is no row).
-            append("\nlive tv: " + com.mizan.launcher.data.LiveTv.diagLine(this@SettingsActivity))
-            // v2.2: the iptv: line — classified state + counts only
-            // (core/IptvStatus). The server, credentials and playlist
-            // URLs NEVER appear here (or in any backup/log/file).
-            val iIdx = com.mizan.launcher.data.IptvClient.storeIndex(this@SettingsActivity)
-            val iKind = com.mizan.launcher.data.IptvClient.status(this@SettingsActivity)
-            val iFetchedAt = com.mizan.launcher.data.IptvClient.fetchedAt(this@SettingsActivity)
-            val iTime = if (iFetchedAt > 0) {
-                java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
-                    .format(java.util.Date(iFetchedAt))
-            } else ""
-            append(
-                "\niptv: " + com.mizan.launcher.core.IptvStatus.diagText(
-                    iKind, iIdx?.liveCount ?: 0, iIdx?.vodCount ?: 0, iIdx?.seriesCount ?: 0,
-                    prefs.iptvFavoriteList().size,
-                    com.mizan.launcher.data.IptvClient.epgChannelCount(this@SettingsActivity),
-                    iTime,
-                    com.mizan.launcher.data.IptvClient.lastErrorClass(this@SettingsActivity),
-                    com.mizan.launcher.core.IptvStore.sizeText(
-                        com.mizan.launcher.data.IptvClient.storeBytes(this@SettingsActivity)
-                    )
-                )
-            )
-            // v2.3: the watch: line — match coverage + resolved
-            // episodes, counts only (ids/titles never print).
-            append(
-                "\nwatch: " + com.mizan.launcher.core.WatchMatch.diagText(
-                    com.mizan.launcher.data.WatchPlay.stats(this@SettingsActivity)
-                )
-            )
-            // v2.7: the discovery: line — which engine supplies
-            // Coming Soon / Trending / For You and how much each
-            // holds. The counts are persisted by
-            // data/DiscoveryData's worker; composing diagnostics
-            // never triggers a compute, and no key material or
-            // title ever appears here.
-            val dDiag = com.mizan.launcher.data.DiscoveryData.diagState(this@SettingsActivity)
-            append(
-                "\ndiscovery: " + com.mizan.launcher.core.Discovery.diagText(
-                    dDiag.first, dDiag.second.first, dDiag.second.second, dDiag.third
-                )
-            )
-            // v3.1 (ask 38): the quiet home-cache staleness note —
-            // which tracker sections have a last-known disk copy and
-            // how old the oldest is. Rendered from a worker-updated
-            // volatile: composing diagnostics does no IO, and a
-            // stale home never shows an on-screen error for it.
-            append(
-                "\nhome cache: " +
-                    com.mizan.launcher.data.HomeCacheDisk.lastDiag
-            )
-            // v3.4 (ask 49): the slim-cache proof — whether the
-            // last cold start painted from the fast slim file
-            // ("hit"), found none ("absent", first run after
-            // install), or fell through to the full parse
-            // ("miss"). A miss is not an error; it only means
-            // the next cold start parses the full snapshots.
-            append(
-                "\nslim: " +
-                    com.mizan.launcher.data.TrackerClient.slimDiag
-            )
-            // v3.6 (ask 53): the tracker-store proof — title
-            // count, episode-file count, index stamp, and
-            // which source is actually serving the home
-            // (store vs prefs fallback). Read from the
-            // worker-updated volatile: composing diagnostics
-            // does no IO. The slim: line above stays until
-            // the prefs eviction retires the slim file;
-            // after eviction the store is the only fast
-            // path and slim: reads "absent" harmlessly.
-            append(
-                "\ntracker store: " +
-                    com.mizan.launcher.data.TrackerClient.storeDiag
-            )
-            // v3.2 (ask 43): the proof line — when the home data
-            // was last refreshed, and by what (manual Refresh vs
-            // a section Retry). "never" + auto-refresh off is the
-            // expected reading on a home that only renders cache.
-            val lastRefresh = if (prefs.lastRefreshAt > 0) {
-                java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault())
-                    .format(java.util.Date(prefs.lastRefreshAt)) +
-                    " (" + prefs.lastRefreshKind.ifEmpty { "manual" } + ")"
-            } else {
-                "never"
-            }
-            append("\nlast refresh: $lastRefresh · auto-refresh: off")
-            // v3.2: the fine-grained startup stages — which stage
-            // ate the first-frame time, if it is still slow.
-            val stages = com.mizan.launcher.data.DiagLog.stagesText()
-            if (stages.isNotEmpty()) append("\nstartup stages: $stages")
-            val sbCfg = layout.statusBar
-            append("\nQuick tiles: master ${if (sbCfg.showQuickTiles) "on" else "off"}" +
-                ", wifi ${onOff(sbCfg.showTileWifi)}, bt ${onOff(sbCfg.showTileBluetooth)}" +
-                ", sound ${onOff(sbCfg.showTileSound)}, picture ${onOff(sbCfg.showTilePicture)}" +
-                ", gear ${onOff(sbCfg.showTileSettings)}")
-            append("\nLocked folders: ${layout.folders.count { it.locked }} of ${layout.folders.size}")
-            // v1.2 lines: arrow lock, weather units + background state.
-            append("\nArrow lock: ${if (prefs.arrowPin.isEmpty()) "not set" else "set"}" +
-                ", wrong unlock attempts: ${prefs.arrowAttempts}")
-            append("\nSettings lock: ${onOff(prefs.lockSettings)}")
-            append("\nWeather: units ${prefs.weatherUnits.tempSymbol}" +
-                ", weather bg: ${prefs.weatherBgStatus}")
-            // v1.6: the reddit: line always appears — last run's
-            // summary plus the recorded per-endpoint attempts.
-            append("\nreddit: ${prefs.redditLastStatus.ifEmpty { "no fetch yet" }}")
-            val redditErr = com.mizan.launcher.data.RedditFetcher.lastError
-            if (redditErr.isNotEmpty()) append(" · $redditErr")
-            for (line in Prefs.redditAttemptLog(this@SettingsActivity)) {
-                append("\n  $line")
-            }
-            // v1.4 lines: Now Playing state, guest gate, rotation, speed up, Bing.
-            append("\nnow playing: ${if (diag.nowPlayingGranted) "granted" else "not-granted"}" +
-                ", sessions: ${diag.nowPlayingCount}")
-            val guestActiveNow = com.mizan.launcher.core.GuestGate.isGuestActive(
-                prefs.currentProfile, prefs.guestProfile
-            )
-            append("\nGuest: ${if (prefs.guestProfile == 0) "none set" else "profile ${prefs.guestProfile}"}" +
-                ", active: ${if (guestActiveNow) "yes" else "no"}" +
-                ", lock settings: ${onOff(prefs.guestLockSettings)}")
-            if (guestActiveNow && prefs.guestLockSettings && prefs.arrowPin.isEmpty()) {
-                append(" (gate fail-open: no pattern set)")
-            }
-            append("\nReddit rotation: ${com.mizan.launcher.core.RotationLogic.labelFor(prefs.redditRotation)}" +
-                ", Bing day: ${prefs.bingCacheDate.ifEmpty { "—" }}")
-            val bingErr = com.mizan.launcher.data.BingFetcher.lastError
-            if (bingErr.isNotEmpty()) append("\nBing: $bingErr")
-            if (prefs.speedupLastResult.isNotEmpty()) {
-                append("\nSpeed up: ${prefs.speedupLastResult}")
-            }
-            if (lastErr.isNotEmpty()) append("\nLast error: $lastErr")
-            // v2.5: the self-diagnostics (data/DiagLog) — the
-            // breadcrumb trail and the tails of the app's own
-            // freeze/crash logs. Everything below is composed
-            // from bounded, already-recorded text: no live
-            // provider, store or network call happens while this
-            // page builds (the watch: counts above likewise read
-            // the cached match table only — WatchPlay.stats).
-            val crumbs = com.mizan.launcher.data.DiagLog.crumbs()
-            if (crumbs.isNotEmpty()) {
-                append("\nrecent actions: " + crumbs.takeLast(5).joinToString(" · "))
-            }
-            val anrTail = com.mizan.launcher.data.DiagLog.anrTail(this@SettingsActivity, 14)
-            if (anrTail.isNotEmpty()) {
-                append("\nlast freeze (watchdog):\n").append(anrTail)
-            }
-            val crashTail = com.mizan.launcher.data.DiagLog.crashTail(this@SettingsActivity, 10)
-            if (crashTail.isNotEmpty()) {
-                append("\nlast crash:\n").append(crashTail)
-            }
-        }
+        val index = com.mizan.launcher.data.IptvClient.storeIndex(this)
+        return listOf(
+            "Sreeb " + appVersionLabel(),
+            "Profile " + prefs.profileDisplayName(prefs.currentProfile),
+            "Channels " + (index?.liveCount ?: 0) + " · Movies " + (index?.vodCount ?: 0) + " · Shows " + (index?.seriesCount ?: 0),
+            com.mizan.launcher.data.StartupHealthStore.diagnosticsLine(this),
+            com.mizan.launcher.data.DiagLog.crashTail(this, 10),
+            com.mizan.launcher.data.DiagLog.anrTail(this, 10)
+        ).filter { it.isNotBlank() }.joinToString("\n")
     }
 
-    /**
-     * A boolean settings row rendered as an iPhone-style switch (v1.3):
-     * title/subtitle left, pill switch right (grey OFF / green ON).
-     * OK/CENTER toggles; arrows navigate. The row registers with the same
-     * focus-memory + nav hooks as text rows.
-     */
     private fun toggleRow(title: String, value: Boolean, subtitle: String = "", apply: (Boolean) -> Unit): View {
         val switch = SwitchRowView(
             this, title, subtitle, textColour, subColour,
             metrics.rowTextSp, metrics.infoTextSp, metrics.rowPadVDp, value
         ) { newValue ->
-            focusedPane = SettingsNavMachine.COLUMN_RIGHT
-            nav.noteFocus(focusedPane)
+            searchFocused = false
+            nav.enterDetail()
             detailFocusMemory[nav.selectedId] = title
             apply(newValue)
         }
@@ -2643,9 +2000,9 @@ class SettingsActivity : Activity() {
         }
         switch.background = Ui.tileBackground(accent, false, 12, this)
         Ui.focusLift(switch, accent, 12) { hasFocus ->
-            if (hasFocus) {
+            if (hasFocus && !replacingContent) {
                 scrollIntoView(switch)
-                focusedPane = SettingsNavMachine.COLUMN_RIGHT
+                searchFocused = false
                 nav.noteFocus(SettingsNavMachine.COLUMN_RIGHT)
                 detailFocusMemory[nav.selectedId] = title
                 val idx = detailFocusable.indexOf(switch)
@@ -3501,7 +2858,6 @@ class SettingsActivity : Activity() {
                 o.put("sticky_status_bar", prefs.stickyStatusBar)
                 // v2.0 per-profile extras: tracker section controls +
                 // custom app artwork (both codec strings).
-                o.put("tracker_sections", prefs.trackerSections)
                 o.put("artwork", prefs.artwork)
                 profiles.put(p.toString(), o)
             }
@@ -3580,7 +2936,6 @@ class SettingsActivity : Activity() {
                 // v2.0: absent in pre-v2.0 backups → keep current.
                 // Both setters run the values through their codecs'
                 // normalization on read, so garbled data fails open.
-                if (o.has("tracker_sections")) prefs.trackerSections = o.optString("tracker_sections", "")
                 if (o.has("artwork")) prefs.artwork = o.optString("artwork", "")
             }
             // v3.14: the setter resolves the backup's current

@@ -11,8 +11,9 @@ android {
         applicationId = "com.mizan.launcher"
         minSdk = 26
         targetSdk = 34
-        versionCode = 50
-        versionName = "3.24"
+        versionCode = 51
+        versionName = "4.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // tvtown-merge Phase 0: the imported TV Town code reads its TMDB key
         // from BuildConfig (its "public build" behaviour: empty here, so the
         // key the user types in Settings is what gets used — see town Keys).
@@ -54,8 +55,14 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    // Views only, framework Android + Kotlin stdlib. No Compose, no media3:
-    // the whole point is a launcher that stays light on a slow TV box.
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    val media3 = "1.4.1"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
     implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.24")
     // tvtown-merge Phase 0: @Nullable/@NonNull for the imported TV Town Java
     // sources. TV Town upstream pins 1.8.0; 1.3.0 is the version present in

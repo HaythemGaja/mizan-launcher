@@ -29,6 +29,8 @@ import java.util.List;
  */
 public class TownControlCenterActivity extends Activity {
 
+    private ControlCenter card;
+
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(Lang.wrap(base));   // the language chosen in Customize
@@ -37,7 +39,7 @@ public class TownControlCenterActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        ControlCenter.open(this, this::finish, new ControlCenter.Actions() {
+        card = ControlCenter.open(this, this::finish, new ControlCenter.Actions() {
             @Override
             public void sound() {
                 openSystem(new Intent(Settings.ACTION_SOUND_SETTINGS));
@@ -85,10 +87,10 @@ public class TownControlCenterActivity extends Activity {
 
     private void openSystem(Intent i) {
         try {
-            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            startActivity(i);
         } catch (RuntimeException e) {
             try {
-                startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
             } catch (RuntimeException ignored) {
                 Toast.makeText(this, R.string.not_available, Toast.LENGTH_LONG).show();
             }
@@ -97,7 +99,7 @@ public class TownControlCenterActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        ControlCenter.closeIfOpen();
+        if (card != null) card.close();
         super.onDestroy();
     }
 }

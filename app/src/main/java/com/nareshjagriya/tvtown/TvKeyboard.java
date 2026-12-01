@@ -112,7 +112,7 @@ final class TvKeyboard extends View {
     private final RectF r = new RectF();
 
     private volatile List<Hit> index;
-    private List<Hit> local = new ArrayList<>(), online = new ArrayList<>(), hits = new ArrayList<>();
+    private List<Hit> local = new ArrayList<>(), hits = new ArrayList<>();
     private int row, col, list = -1, listFrom, generation;
     private boolean closing;
     // tvtown-merge: no phone typing here (PhoneKeyboard stayed out), so no QR codes beside the keys.
@@ -148,7 +148,6 @@ final class TvKeyboard extends View {
     private final RectF empty = new RectF(), to = new RectF();
     private final android.graphics.Rect from = new android.graphics.Rect();
     private final java.util.Map<String, Bitmap> icons = new java.util.HashMap<>(), appPics = new java.util.HashMap<>();
-    private List<Hit> videos = new ArrayList<>();
     private List<Hit> iptvHits = new ArrayList<>();   // tvtown-merge Phase 2: the IPTV library's own section
     private int accentBefore;
     @Nullable
@@ -472,27 +471,7 @@ final class TvKeyboard extends View {
     /** Everything on this TV that can be searched for. */
     private static List<Hit> names(Context ctx) {
         List<Hit> out = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
         try {
-            if (MyMovies.driveMounted(ctx)) {
-                if (Features.on(ctx, Features.MOVIES)) for (MyMovies.Video v : MyMovies.scan(ctx)) {
-                    MyMovies.Parsed p = MyMovies.parse(v.name, v.folder, "");
-                    MyMovies.Match m = MyMovies.saved(ctx, MyMovies.matchKey(v, p));
-                    String name = m != null ? m.title : p.title.isEmpty() ? v.name : p.title;
-                    int year = m != null && m.year > 0 ? m.year : p.year;
-                    if (seen.add("f" + name)) {
-                        Hit h = new Hit(p.series ? SERIES : FILM, name,
-                                (p.series ? L10n.t("Series") : L10n.t("Film")) + (year > 0 ? " · " + year : "") + L10n.t(" · on your drive"));
-                        if (m != null) {
-                            h.picture = m.poster;
-                            h.backdrop = m.backdrop != null ? m.backdrop : m.poster;
-                        }
-                        out.add(h);
-                    }
-                }
-                // tvtown-merge: the drive's songs, singers, albums and music folders are not indexed —
-                // My Music is not part of the merge. (Music still appears as YouTube clips and picks.)
-            }
             PackageManager pm = ctx.getPackageManager();
             Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
             for (ResolveInfo i : pm.queryIntentActivities(launcher, 0)) {
@@ -518,8 +497,8 @@ final class TvKeyboard extends View {
         final List<Hit> from = index;
         final boolean atEnd = caret == typed.length();
         main.removeCallbacks(lookOnline);
-        online = new ArrayList<>();
-        videos = new ArrayList<>();
+        iptvHits = new ArrayList<>();
+        local = new ArrayList<>();
         searching = page && SearchMatch.plain(typed).length() >= 2;
         if (typed.trim().isEmpty() || from == null) {
             local = new ArrayList<>();
@@ -581,42 +560,14 @@ final class TvKeyboard extends View {
         final String typed = text.toString().trim();
         final Context ctx = getContext().getApplicationContext();
         new Thread(() -> {
-            List<Hit> found = new ArrayList<>();
-            // tvtown-merge: the YouTube-only mode (for saving) went with YtSaver; online results are TMDB's.
-            try {
-                String q = SearchMatch.plain(typed);
-                String[] w = SearchMatch.words(q), s = SearchMatch.sounds(w);
-                for (Tmdb.Title t : (page ? Catalog.search(ctx, typed, 1) : Tmdb.search(ctx, typed, 1)).titles) {
-                    if (found.size() >= (page ? 8 : MAX_ONLINE)) break;
-                    String name = SearchMatch.plain(t.title);
-                    String[] nw = SearchMatch.words(name);
-                    if (SearchMatch.score(q, w, s, name, nw, SearchMatch.sounds(nw)) == SearchMatch.NONE) continue;   // its own idea of a match: not shown
-                    Hit h = new Hit(STREAM, t.title, ("tv".equals(t.type) ? L10n.t("Series") : L10n.t("Movie")) + (t.year > 0 ? " · " + t.year : ""));
-                    h.online = t;
-                    h.picture = t.poster();
-                    h.backdrop = t.backdrop() != null ? t.backdrop() : t.poster();
-                    found.add(h);
-                }
-            } catch (java.io.IOException | RuntimeException e) {
-                android.util.Log.d("TVTown", "keyboard online: " + e.getMessage());
-            }
-            main.post(() -> {
-                if (gen != generation) return;
-                online = found;
-                merge();
-            });
-            if (!page) return;
-            // tvtown-merge Phase 2: the IPTV library's own results, through the bridge — the
-            // store's name search, as titles that carry their store id for a bridge play.
             try {
                 List<Hit> lib = new ArrayList<>();
                 for (com.mizan.launcher.data.TownIptvBridge.Shelf s :
                         com.mizan.launcher.data.TownIptvBridge.searchShelvesBlocking(ctx, typed, 6)) {
                     for (com.mizan.launcher.data.TownIptvBridge.Row r : s.getRows()) {
-                        if (lib.size() >= 6) break;
                         Tmdb.Title t = DiscoverActivity.toTitle(r);
                         Hit h = new Hit(IPTV, t.title, L10n.t("Your IPTV library") + " · " +
-                                ("tv".equals(t.type) ? L10n.t("Series") : L10n.t("Movie")) +
+                                (r.getKind().startsWith("live:") ? L10n.t("Live TV") : "tv".equals(t.type) ? L10n.t("Series") : L10n.t("Movie")) +
                                 (t.year > 0 ? " · " + t.year : ""));
                         h.online = t;
                         h.picture = t.poster();
@@ -632,23 +583,9 @@ final class TvKeyboard extends View {
             } catch (RuntimeException e) {
                 android.util.Log.d("TVTown", "keyboard iptv: " + e.getMessage());
             }
-            List<Hit> clips = new ArrayList<>();
-            try {
-                for (Songs.Pick p : Songs.searchVideos(typed, 8)) {
-                    if (p.playlist) continue;
-                    Hit h = new Hit(YOUTUBE, p.title, L10n.t("YouTube") + (p.by != null && !p.by.isEmpty() ? " · " + p.by : "") + (p.seconds > 0 ? " · " + clock(p.seconds) : ""));
-                    h.key = p.id;
-                    h.picture = p.thumb;
-                    h.backdrop = p.thumb;
-                    clips.add(h);
-                }
-            } catch (RuntimeException e) {
-                android.util.Log.d("TVTown", "search videos: " + e.getMessage());
-            }
             main.post(() -> {
                 if (gen != generation) return;
-                videos = clips;
-                searching = false;
+                searching=false;
                 merge();
             });
         }, "keyboard-online").start();
@@ -656,28 +593,9 @@ final class TvKeyboard extends View {
 
     /** The list: what is on this TV first, then streaming titles not already listed. */
     private void merge() {
-        // The best few of this TV's own, then streaming, then the rest: so streaming titles show without scrolling.
-        int head = Math.min(3, local.size());
-        List<Hit> all = new ArrayList<>(local.subList(0, head));
-        Set<String> have = new HashSet<>();
-        for (Hit h : local) if (h.kind == FILM || h.kind == SERIES) have.add(h.plain);
-        // tvtown-merge Phase 2: the IPTV library's results as their own block, ahead of the
-        // TMDB streaming titles — and a library title suppresses its TMDB twin below.
-        for (Hit h : iptvHits) {
-            all.add(h);
-            have.add(h.plain);
-        }
-        for (Hit h : online) if (!have.contains(h.plain)) all.add(h);
-        all.addAll(local.subList(head, local.size()));
-        all.addAll(videos);
+        List<Hit> all = new ArrayList<>(iptvHits);
+        all.addAll(local);
         String q = text.toString().trim();
-        if (page && q.length() >= 2) {   // then every app that takes a search: Netflix, Prime Video, Nuvio, Stremio…
-            for (String[] app : searchableApps(getContext())) {
-                Hit h = new Hit(IN_APP, L10n.t("Search in ") + app[1], "\u201C" + q + "\u201D in the app");
-                h.key = app[0];
-                all.add(h);
-            }
-        }
         if (page && q.isEmpty()) all = recentHits();
         allHits = all;
         hits = page && !q.isEmpty() && where != 0 ? only(all, where) : all;
@@ -688,22 +606,16 @@ final class TvKeyboard extends View {
         invalidate();
     }
 
-    // ---- where to look: All, Your drive, Streaming, Music, Apps (the full search page) ----
-    // tvtown-merge Phase 2: one more place — the IPTV library (place 5), the search page's own
-    // section for the bridge results.
-    private static final String[] WHERE = {L10n.t("All"), L10n.t("Your drive"), L10n.t("Streaming"), L10n.t("Music"), L10n.t("Apps"), L10n.t("IPTV library")};
+    private static final String[] WHERE = {L10n.t("All"), L10n.t("Movies"), L10n.t("TV shows"), L10n.t("Live TV"), L10n.t("Apps")};
     private int where;               // the place chosen
     private boolean inWhere;         // the remote is on the places' row
     private List<Hit> allHits = new ArrayList<>();
 
     private static int placeOf(Hit h) {
-        switch (h.kind) {
-            case FILM: case SERIES: case FOLDER: return 1;
-            case STREAM: case YOUTUBE: return 2;
-            case SONG: case SINGER: case ALBUM: return 3;
-            case IPTV: return 5;   // tvtown-merge Phase 2
-            default: return 4;   // apps, and Search in an app
-        }
+        if (h.kind != IPTV || h.online == null) return 4;
+        if ("series".equals(h.online.iptvKind)) return 2;
+        if (h.online.iptvKind != null && h.online.iptvKind.startsWith("live:")) return 3;
+        return 1;
     }
 
     private static List<Hit> only(List<Hit> all, int place) {
@@ -1073,6 +985,9 @@ final class TvKeyboard extends View {
     static void route(Activity a, Hit h) {
         Intent i;
         switch (h.kind) {
+            case IPTV:
+                if (h.online != null) TitleActivity.open(a,h.online);
+                return;
             case FILM:
             case SERIES:
                 i = new Intent(a, MyMoviesActivity.class).putExtra(MyMoviesActivity.EXTRA_OPEN, h.title);

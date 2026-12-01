@@ -40,152 +40,57 @@ final class Catalog {
 
     // ---- the calls the screens make --------------------------------------------------------------
 
-    /** Trending this week across the apps (Home's Discover card). */
-    @Nullable
+    private static List<Tmdb.Title> library(Context ctx, String shelf) {
+        List<Tmdb.Title> titles = new ArrayList<>();
+        for (com.mizan.launcher.data.TownIptvBridge.Row r :
+                com.mizan.launcher.data.TownIptvBridge.rowsBlocking(ctx, shelf, 60)) {
+            titles.add(DiscoverActivity.toTitle(r));
+        }
+        return titles;
+    }
+
     static Tmdb.Title trending(Context ctx) throws IOException {
-        if (StreamRadar.chosen(ctx)) {
-            try {
-                Tmdb.Title t = StreamRadar.trending(ctx);
-                if (t != null) return t;
-            } catch (IOException ignored) {
-                // TMDB or JustWatch next
-            }
-        }
-        if (tmdb()) {
-            try {
-                Tmdb.Title t = Tmdb.trending(ctx);
-                if (t != null) return t;
-            } catch (IOException e) {
-                tmdbFailed(e);
-            }
-        }
-        return first(jw(() -> JustWatch.browse(sorted("TRENDING"), codes(Services.streaming()), null, 0, 10).titles), null);
+        List<Tmdb.Title> rows = library(ctx, "trending-movies");
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
-    /** The most popular title on one app (Home's app cards). */
-    @Nullable
-    static Tmdb.Title topOn(Context ctx, Services.Service s) throws IOException {
-        if (StreamRadar.chosen(ctx)) {
-            try {
-                Tmdb.Title t = StreamRadar.topOn(ctx, s);
-                if (t != null) return t;
-            } catch (IOException ignored) {
-                // TMDB or JustWatch next
-            }
-        }
-        if (tmdb()) {
-            try {
-                Tmdb.Title t = Tmdb.topOn(ctx, s);
-                if (t != null) return t;
-            } catch (IOException e) {
-                tmdbFailed(e);
-            }
-        }
-        return first(jw(() -> JustWatch.browse(sorted("POPULAR"), codes(Collections.singletonList(s)), null, 0, 10).titles), s);
-    }
+    static Tmdb.Title topOn(Context ctx, Services.Service s) throws IOException { return trending(ctx); }
 
-    /**
-     * New on your apps in the last `days` days. TMDB knows release dates; JustWatch knows the day a title arrived on
-     * each app, so its fallback is checked a day at a time (up to a week back).
-     */
     static List<Tmdb.Title> newOn(Context ctx, List<Services.Service> services, int days) throws IOException {
-        if (StreamRadar.chosen(ctx) && !services.isEmpty()) {
-            try {
-                // Always a month: its lists are often quiet for a week, and a short answer here would hand over to TMDB.
-                List<Tmdb.Title> found = StreamRadar.newOn(ctx, services, 30);
-                if (!found.isEmpty()) return found;
-            } catch (IOException ignored) {
-                // TMDB or JustWatch next
-            }
-        }
-        if (tmdb()) {
-            try {
-                return Tmdb.newOn(ctx, services, days);
-            } catch (IOException e) {
-                tmdbFailed(e);
-            }
-        }
-        if (services.isEmpty()) return new ArrayList<>();
-        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-        Calendar day = Calendar.getInstance();
-        Map<String, Tmdb.Title> out = new LinkedHashMap<>();
-        IOException last = null;
-        for (int d = 0; d < Math.min(days, 7) && out.size() < 20; d++) {
-            String date = f.format(day.getTime());
-            day.add(Calendar.DAY_OF_YEAR, -1);
-            try {
-                for (JustWatch.Title j : JustWatch.newTitles(date, codes(services), 40)) {
-                    Tmdb.Title t = fromJw(j, null);
-                    if (t == null || t.jwBackdrop == null || out.containsKey(t.key()) || t.streams.isEmpty()) continue;
-                    t.service = firstInstalled(t.streams, services);
-                    if (t.service == null) continue;
-                    t.added = date;
-                    out.put(t.key(), t);
-                    if (out.size() >= 20) break;
+        List<Tmdb.Title> rows = library(ctx, "recent-movies");
+        rows.addAll(library(ctx, "recent-series"));
+        return rows;
+    }
+
+    static Tmdb.Page discover(Context ctx, Tmdb.Category c, Services.Service s, String type,
+                              int page, String language) throws IOException {
+        List<Tmdb.Title> rows = new ArrayList<>();
+        boolean tv = "tv".equals(type);
+        if (c != null) {
+            for (com.mizan.launcher.data.TownIptvBridge.Shelf sh :
+                    com.mizan.launcher.data.TownIptvBridge.genreShelvesBlocking(ctx, c.name, 40)) {
+                for (com.mizan.launcher.data.TownIptvBridge.Row r : sh.getRows()) {
+                    if ((tv ? "series" : "vod").equals(r.getKind())) rows.add(DiscoverActivity.toTitle(r));
                 }
-            } catch (Exception e) {
-                last = e instanceof IOException ? (IOException) e : new IOException(e);
             }
         }
-        if (out.isEmpty() && last != null) throw last;
-        return new ArrayList<>(out.values());
+        if (rows.isEmpty()) rows = library(ctx, tv ? "recent-series" : "recent-movies");
+        int offset = Math.min(rows.size(), Math.max(0,page-1)*20);
+        int end = Math.min(rows.size(),offset+20);
+        return new Tmdb.Page(new ArrayList<>(rows.subList(offset,end)), rows.size(), end < rows.size());
     }
 
-    /** One page (1-based) of a Discover category on one app; type "movie" or "tv"; language a code or "". */
-    @Nullable
-    static Tmdb.Page discover(Context ctx, Tmdb.Category c, Services.Service s, String type, int page, String language)
-            throws IOException {
-        if (tmdb()) {
-            try {
-                Tmdb.Page p = Tmdb.discover(ctx, c, s, type, page, language);
-                if (p != null) return p;   // null: TMDB doesn't list this app in India
-            } catch (IOException e) {
-                tmdbFailed(e);
-            }
-        }
-        String genres = "movie".equals(type) ? c.movieGenres : c.tvGenres;
-        if (genres == null) return new Tmdb.Page(new ArrayList<>(), 0, false);
-        String lang = language != null && !language.isEmpty() ? language
-                : c.language != null ? c.language.split("\\|")[0] : language;
-        JustWatch.Category jc = category(c, genres, lang);
-        int size = 20;
-        JustWatch.Chunk chunk = jwChunk(() -> JustWatch.browse(jc, codes(Collections.singletonList(s)),
-                "movie".equals(type) ? "MOVIE" : "SHOW", (page - 1 + (c.random ? 0 : c.pageOffset)) * size, size));
-        List<Tmdb.Title> titles = new ArrayList<>();
-        for (JustWatch.Title j : chunk.titles) {
-            Tmdb.Title t = fromJw(j, language);
-            if (t != null && t.streams.contains(s)) {
-                t.service = s;
-                titles.add(t);
-            }
-        }
-        return new Tmdb.Page(titles, 0, chunk.fetched >= size);
-    }
-
-    /** Typed search, one page (1-based). JustWatch results already say where they stream. */
     static Tmdb.Page search(Context ctx, String query, int page) throws IOException {
-        if (tmdb()) {
-            try {
-                return Tmdb.search(ctx, query, page);
-            } catch (IOException e) {
-                tmdbFailed(e);
-            }
+        List<Tmdb.Title> rows = new ArrayList<>();
+        for (com.mizan.launcher.data.TownIptvBridge.Shelf sh :
+                com.mizan.launcher.data.TownIptvBridge.searchShelvesBlocking(ctx, query, 40)) {
+            for (com.mizan.launcher.data.TownIptvBridge.Row r : sh.getRows()) rows.add(DiscoverActivity.toTitle(r));
         }
-        String clean = query.trim();
-        if (clean.isEmpty() || clean.length() > 100) return new Tmdb.Page(new ArrayList<>(), 0, false);
-        List<JustWatch.Title> found = jw(() -> JustWatch.search(clean, null, (page - 1) * 20, 20));
-        List<Tmdb.Title> titles = new ArrayList<>();
-        for (JustWatch.Title j : found) {
-            Tmdb.Title t = fromJw(j, null);
-            if (t != null) titles.add(t);
-        }
-        return new Tmdb.Page(titles, 0, found.size() >= 20);
+        return new Tmdb.Page(rows, rows.size(), false);
     }
 
-    /** The apps that stream a title in India, in row order. */
     static List<Services.Service> whereToWatch(Context ctx, Tmdb.Title t) throws IOException {
-        if (t.streams != null) return t.streams;
-        return Tmdb.whereToWatch(ctx, t);
+        return Collections.emptyList();
     }
 
     /** Runtime, genres and trailer. JustWatch titles arrive with them already. */

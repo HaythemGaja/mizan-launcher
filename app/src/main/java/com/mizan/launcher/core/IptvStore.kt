@@ -70,35 +70,35 @@ object IptvStore {
 
     fun encodeVod(v: IptvLogic.VodItem): String = listOf(
         v.id.toString(), v.name, v.icon, v.categoryId, v.categoryName,
-        v.ext, v.rating, v.year.toString()
+        v.ext, v.rating, v.year.toString(), v.source, v.directUrl
     ).joinToString("|") { IptvLogic.esc(it) }
 
     fun decodeVod(line: String): IptvLogic.VodItem? {
         if (line.isBlank()) return null
-        val f = fields(line, 8)
+        val f = fields(line, 10)
         val id = f[0].toLongOrNull() ?: return null
         if (id <= 0L || f[1].isEmpty()) return null
         return IptvLogic.VodItem(
             id = id, name = f[1], icon = f[2], categoryId = f[3],
             categoryName = f[4], ext = f[5], rating = f[6],
-            year = f[7].toIntOrNull() ?: 0
+            year = f[7].toIntOrNull() ?: 0, source = f[8].ifEmpty { IptvLogic.SRC_XTREAM }, directUrl = f[9]
         )
     }
 
     fun encodeSeries(s: IptvLogic.SeriesItem): String = listOf(
         s.id.toString(), s.name, s.cover, s.categoryId, s.categoryName,
-        s.rating, s.plot.take(PLOT_CAP), s.year.toString()
+        s.rating, s.plot.take(PLOT_CAP), s.year.toString(), s.source, s.directUrl
     ).joinToString("|") { IptvLogic.esc(it) }
 
     fun decodeSeries(line: String): IptvLogic.SeriesItem? {
         if (line.isBlank()) return null
-        val f = fields(line, 8)
+        val f = fields(line, 10)
         val id = f[0].toLongOrNull() ?: return null
         if (id <= 0L || f[1].isEmpty()) return null
         return IptvLogic.SeriesItem(
             id = id, name = f[1], cover = f[2], categoryId = f[3],
             categoryName = f[4], rating = f[5], plot = f[6],
-            year = f[7].toIntOrNull() ?: 0
+            year = f[7].toIntOrNull() ?: 0, source = f[8].ifEmpty { IptvLogic.SRC_XTREAM }, directUrl = f[9]
         )
     }
 

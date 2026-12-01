@@ -44,6 +44,8 @@ public class TitleActivity extends Activity {
     static void open(Context ctx, Tmdb.Title t) {
         pending = t;
         Intent i = new Intent(ctx, TitleActivity.class);
+        i.putExtra("kind",t.iptvKind).putExtra("sid",t.iptvId).putExtra("name",t.title)
+                .putExtra("type",t.type).putExtra("plot",t.overview).putExtra("poster",t.poster()).putExtra("year",t.year);
         if (!(ctx instanceof Activity)) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         ctx.startActivity(i);
     }
@@ -54,6 +56,14 @@ public class TitleActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Tmdb.Title t = pending;
+        if (t == null && getIntent().hasExtra("name")) {
+            Intent i = getIntent();
+            t = new Tmdb.Title(0,i.getStringExtra("type"),i.getStringExtra("name"),i.getStringExtra("plot"),
+                    i.getIntExtra("year",0) > 0 ? i.getIntExtra("year",0)+"-01-01" : "",0,0,null,null);
+            t.iptvId=i.getLongExtra("sid",0);
+            t.iptvKind=i.getStringExtra("kind");
+            t.posterUrl=i.getStringExtra("poster");
+        }
         if (t == null) {
             finish();
             return;
@@ -67,7 +77,7 @@ public class TitleActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (page != null) page.invalidate();   // what you marked may have changed elsewhere
+        if (page != null) page.updateFavorite();   // what you marked may have changed elsewhere
     }
 
     // tvtown-merge Phase 1: play() and playIn() — the streaming-app and Stremio/Nuvio play
@@ -116,6 +126,7 @@ public class TitleActivity extends Activity {
         private int iptvState;
         private long iptvId;
         private String iptvKind;
+        private boolean saved, saving;
         private boolean rating;
         private int ratingValue, ratingWas;
         private float rateFrom, rateTo;   // the glider: from one number to the next
@@ -171,6 +182,11 @@ public class TitleActivity extends Activity {
             return p;
         }
 
+        void updateFavorite() {
+            saved = iptvState == 1 && TownIptvBridge.hasFavorite(getContext(),iptvKind,iptvId);
+            invalidate();
+        }
+
         private void load() {
             Context ctx = getContext();
             try {
@@ -197,28 +213,16 @@ public class TitleActivity extends Activity {
                         iptvId = id;
                         iptvKind = t.isSeries() ? "series" : "vod";
                     } else iptvState = 2;
-                    invalidate();
+                    updateFavorite();
                 }));
             }
         }
 
         private String buttonText(int b) {
-            Library.Entry e = Library.get(getContext(), t);
-            switch (b) {
-                case B_PLAY:
-                    // tvtown-merge Phase 1: the IPTV library is the only Play there is.
-                    if (iptvState == 1) return L10n.t("Play");
-                    if (iptvState == 2) return L10n.t("Not in your IPTV library");
-                    return L10n.t("Checking your library…");
-                case B_TRAILER:
-                    return L10n.t("Trailer");
-                case B_LIST:
-                    return e != null && e.status == Library.WANT ? L10n.t("✓ My List") : L10n.t("+ My List");
-                case B_WATCHED:
-                    return e != null && e.status == Library.WATCHED ? L10n.t("✓ Watched") : L10n.t("Watched");
-                default:
-                    return e != null && e.rating > 0 ? "★ " + e.rating : L10n.t("Rate");
-            }
+            if (b == B_PLAY) return iptvState == 1 ? L10n.t("Play") : iptvState == 2 ?
+                    L10n.t("Not in your IPTV library") : L10n.t("Checking your library…");
+            if (b == B_TRAILER) return L10n.t("Trailer");
+            return saved ? L10n.t("✓ My List") : L10n.t("+ My List");
         }
 
         private RectF buttonRect(int b) {
@@ -269,7 +273,7 @@ public class TitleActivity extends Activity {
             if (!cast.isEmpty()) c.drawText(fit(L10n.t("With ") + cast, label, room), x, Math.min(y, (BTN_Y - (where.size() > 1 ? 98 : 26)) * k), label);
 
             if (where.size() > 1) drawApps(c);
-            for (int b = 0; b < 5; b++) {
+            for (int b = 0; b <= B_LIST; b++) {
                 RectF r = buttonRect(b);
                 boolean on = row == 1 && sel == b;
                 float tx = r.left + 32 * k;
@@ -423,7 +427,7 @@ public class TitleActivity extends Activity {
                 if (row == 0) app = Math.max(0, Math.min(Math.min(where.size(), 6) - 1, app + (right ? 1 : -1)));
                 else {
                     int low = B_PLAY;   // tvtown-merge Phase 1: Play is always reachable (was: skipped when not streaming)
-                    sel = Math.max(low, Math.min(B_RATE, sel + (right ? 1 : -1)));
+                    sel = Math.max(low, Math.min(B_LIST, sel + (right ? 1 : -1)));
                 }
             } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
                 if (where.size() > 1) row = 0;
@@ -443,7 +447,7 @@ public class TitleActivity extends Activity {
                 return;
             }
             Context ctx = getContext();
-            Library.Entry en = Library.get(ctx, t);
+
             switch (sel) {
                 case B_PLAY:
                     // tvtown-merge Phase 1: play from the IPTV library, through Sreeb's
@@ -457,17 +461,11 @@ public class TitleActivity extends Activity {
                     act.trailer(t);
                     break;
                 case B_LIST:
-                    Library.setStatus(ctx, t, en != null && en.status == Library.WANT ? Library.NONE : Library.WANT);
+                    if (iptvState == 1 && !saving) {
+                        saving = true;
+                        TownIptvBridge.toggleFavorite(act,iptvKind,iptvId,() -> { saving = false; updateFavorite(); });
+                    }
                     break;
-                case B_WATCHED:
-                    Library.setStatus(ctx, t, en != null && en.status == Library.WATCHED ? Library.NONE : Library.WATCHED);
-                    break;
-                default:
-                    rating = true;
-                    ratingWas = en != null ? en.rating : 0;
-                    ratingValue = en != null && en.rating > 0 ? en.rating : 7;
-                    rateFrom = rateTo = ratingValue;
-                    rateAt = 0;
             }
         }
     }

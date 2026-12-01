@@ -17,12 +17,10 @@ import com.mizan.launcher.core.ArtworkStore
 import com.mizan.launcher.core.FolderLogic
 import com.mizan.launcher.core.Themes
 import com.mizan.launcher.core.TileLayout
-import com.mizan.launcher.core.TrackerLogic
 import com.mizan.launcher.data.AppEntry
 import com.mizan.launcher.data.AppLoader
 import com.mizan.launcher.data.ArtworkImages
 import com.mizan.launcher.data.Prefs
-import com.mizan.launcher.data.TrackerClient
 
 /**
  * App Search screen (v1.4) — opened from the status-bar Search tile or
@@ -104,11 +102,6 @@ class SearchActivity : Activity() {
         }
         keyboardRows.firstOrNull()?.firstOrNull()?.post {
             keyboardRows.firstOrNull()?.firstOrNull()?.requestFocus()
-        }
-        // v1.8: warm the tracker snapshot cache (read-only, fail-open);
-        // the "In your library" section reads the cache per keystroke.
-        TrackerClient.refreshAsync(this) {
-            if (!isFinishing && !isDestroyed) runOnUiThread { rebuildResults() }
         }
     }
 
@@ -369,30 +362,21 @@ class SearchActivity : Activity() {
         artworkByPkg = prefs.artworkMap()
         val rows = mutableListOf<List<View>>()
 
-        // v1.8: "In your library" — above the app results, present
-        // only when tracker snapshots exist and titles match. The
-        // cache is read per keystroke; no data → no section.
-        val snap = TrackerClient.cached(this)
-        val hits = TrackerLogic.searchTracked(snap.tracked, snap.movies, query)
-        if (hits.isNotEmpty()) {
-            val header = TextView(this)
-            header.text = "In your library"
-            header.setTextColor(accent); header.textSize = 20f
-            header.setTypeface(header.typeface, android.graphics.Typeface.BOLD)
-            header.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 6))
-            box.addView(header)
-            for (hit in hits) {
-                val rowView = trackerHitRow(hit)
-                rows.add(listOf(rowView))
-                box.addView(rowView)
+        if (query.isNotBlank()) {
+            val search = android.widget.Button(this).apply {
+                text = "Search IPTV library for “$query”"
+                isAllCaps = false
+                setOnClickListener { startActivity(IptvActivity.intent(this@SearchActivity, IptvActivity.TAB_SEARCH).putExtra("query", query)) }
             }
+            rows.add(listOf(search))
+            box.addView(search)
         }
 
         val items = AppSearch.filter(
             visibleApps.map { AppSearch.Item(it.pkg, it.label) }, query
         )
         if (items.isEmpty()) {
-            if (hits.isEmpty()) {
+            if (query.isBlank()) {
                 val t = TextView(this)
                 t.text = if (visibleApps.isEmpty()) "No apps to search." else "No apps match “$query”."
                 t.setTextColor(subColour); t.textSize = 18f
@@ -401,7 +385,7 @@ class SearchActivity : Activity() {
             resultRows = rows
             return
         }
-        if (hits.isNotEmpty()) {
+        if (query.isNotBlank()) {
             val header = TextView(this)
             header.text = "Apps"
             header.setTextColor(accent); header.textSize = 20f
@@ -435,50 +419,6 @@ class SearchActivity : Activity() {
         resultRows = rows
     }
 
-    /**
-     * One "In your library" result row: title + library detail.
-     * v2.1: OK opens the title's in-launcher DETAILS instead of
-     * jumping straight to another app. v3.7: the gated
-     * "Open in Tracker" this comment used to mention is
-     * deleted with the tracker app — Details IS the
-     * library screen now.
-     */
-    private fun trackerHitRow(hit: TrackerLogic.TrackerHit): View {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        row.isFocusable = true
-        row.isClickable = true
-        row.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
-        val lp = LinearLayout.LayoutParams(-1, -2)
-        lp.setMargins(0, Ui.dp(this, 3), 0, Ui.dp(this, 3))
-        row.layoutParams = lp
-        row.background = Ui.tileBackground(accent, false, 10, this)
-        Ui.focusLift(row, accent, 10)
-
-        val title = TextView(this)
-        title.text = hit.title
-        title.setTextColor(textColour); title.textSize = 19f
-        title.maxLines = 1
-        title.ellipsize = android.text.TextUtils.TruncateAt.END
-        row.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-
-        val detail = TextView(this)
-        detail.text = hit.detail
-        detail.setTextColor(subColour); detail.textSize = 16f
-        row.addView(detail)
-
-        row.setOnClickListener {
-            startActivity(
-                com.mizan.launcher.data.TrackerActions.detailsIntent(
-                    this, hit.tmdbId, hit.type, hit.title, ""
-                )
-            )
-        }
-        return row
-    }
-
-    /** A result tile: the home screen's uniform tile + focus-name overlay. */
     private fun resultTile(entry: AppEntry): View {
         val dm = resources.displayMetrics
         val m = TileLayout.gridTileMetrics(dm.widthPixels, dm.density, prefs.appSize, prefs.columns)

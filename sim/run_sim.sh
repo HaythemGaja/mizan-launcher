@@ -1,5 +1,5 @@
 #!/bin/sh
-# Headless JVM sim for Mizan Launcher's pure logic (core/ has no Android
+# Historical 3.24 JVM simulation for Mizan Launcher's pure logic (core/ has no Android
 # imports, so it compiles standalone with kotlinc).
 # Usage: sh sim/run_sim.sh   — writes TEST_LOG.md at the project root.
 set -e
@@ -17,7 +17,7 @@ export JAVA_OPTS
   app/src/main/java/com/mizan/launcher/core/Themes.kt \
   app/src/main/java/com/mizan/launcher/core/DominantColor.kt \
   app/src/main/java/com/mizan/launcher/core/NeverList.kt \
-  app/src/main/java/com/mizan/launcher/core/LayoutStore.kt \
+  sim/legacy/LayoutStore.kt \
   app/src/main/java/com/mizan/launcher/core/ArrowPin.kt \
   app/src/main/java/com/mizan/launcher/core/GridMove.kt \
   app/src/main/java/com/mizan/launcher/core/MoveSession.kt \
@@ -40,46 +40,46 @@ export JAVA_OPTS
   app/src/main/java/com/mizan/launcher/core/AllApps.kt \
   app/src/main/java/com/mizan/launcher/core/Design.kt \
   app/src/main/java/com/mizan/launcher/core/AppCatalogue.kt \
-  app/src/main/java/com/mizan/launcher/core/HomeStyle.kt \
-  app/src/main/java/com/mizan/launcher/core/CleanHome.kt \
-  app/src/main/java/com/mizan/launcher/core/RemoteProtocol.kt \
-  app/src/main/java/com/mizan/launcher/core/HomeTabs.kt \
-  app/src/main/java/com/mizan/launcher/core/TrackerLogic.kt \
-  app/src/main/java/com/mizan/launcher/core/LibraryLogic.kt \
+  sim/legacy/HomeStyle.kt \
+  sim/legacy/CleanHome.kt \
+  sim/legacy/RemoteProtocol.kt \
+  sim/legacy/HomeTabs.kt \
+  sim/legacy/TrackerLogic.kt \
+  sim/legacy/LibraryLogic.kt \
   app/src/main/java/com/mizan/launcher/core/ProfileNames.kt \
   app/src/main/java/com/mizan/launcher/core/ProfileSet.kt \
   app/src/main/java/com/mizan/launcher/core/UnlockGrace.kt \
-  app/src/main/java/com/mizan/launcher/core/TrackerStatus.kt \
-  app/src/main/java/com/mizan/launcher/core/HeroRotator.kt \
-  app/src/main/java/com/mizan/launcher/core/TrackerSections.kt \
+  sim/legacy/TrackerStatus.kt \
+  sim/legacy/HeroRotator.kt \
+  sim/legacy/TrackerSections.kt \
   app/src/main/java/com/mizan/launcher/core/AppCategories.kt \
   app/src/main/java/com/mizan/launcher/core/MostUsed.kt \
   app/src/main/java/com/mizan/launcher/core/ArtworkStore.kt \
   app/src/main/java/com/mizan/launcher/core/QuickSettings.kt \
   app/src/main/java/com/mizan/launcher/core/LiveTv.kt \
-  app/src/main/java/com/mizan/launcher/core/IptvLogic.kt \
+  sim/legacy/IptvLogic.kt \
   app/src/main/java/com/mizan/launcher/core/IptvStream.kt \
-  app/src/main/java/com/mizan/launcher/core/IptvStore.kt \
-  app/src/main/java/com/mizan/launcher/core/IptvEpg.kt \
-  app/src/main/java/com/mizan/launcher/core/IptvLocks.kt \
+  sim/legacy/IptvStore.kt \
+  sim/legacy/IptvEpg.kt \
+  sim/legacy/IptvLocks.kt \
   app/src/main/java/com/mizan/launcher/core/IptvStatus.kt \
-  app/src/main/java/com/mizan/launcher/core/WatchMatch.kt \
+  sim/legacy/WatchMatch.kt \
   app/src/main/java/com/mizan/launcher/core/Artwork.kt \
-  app/src/main/java/com/mizan/launcher/core/Discovery.kt \
+  sim/legacy/Discovery.kt \
   app/src/main/java/com/mizan/launcher/core/Diag.kt \
   app/src/main/java/com/mizan/launcher/core/PlayerLogic.kt \
   app/src/main/java/com/mizan/launcher/core/StartupHealth.kt \
-  app/src/main/java/com/mizan/launcher/core/SectionGuard.kt \
-  app/src/main/java/com/mizan/launcher/core/HomeCache.kt \
-  app/src/main/java/com/mizan/launcher/core/SectionModule.kt \
+  sim/legacy/SectionGuard.kt \
+  sim/legacy/HomeCache.kt \
+  sim/legacy/SectionModule.kt \
   app/src/main/java/com/mizan/launcher/core/PlayInLogic.kt \
   app/src/main/java/com/mizan/launcher/core/RefreshPolicy.kt \
   app/src/main/java/com/mizan/launcher/core/StartupStages.kt \
-  app/src/main/java/com/mizan/launcher/core/TrackerSlim.kt \
-  app/src/main/java/com/mizan/launcher/core/TrackerStore.kt \
+  sim/legacy/TrackerSlim.kt \
+  sim/legacy/TrackerStore.kt \
   app/src/main/java/com/mizan/launcher/core/VisibleWindow.kt \
   app/src/main/java/com/mizan/launcher/core/SortGrab.kt \
-  app/src/main/java/com/mizan/launcher/core/ColdChain.kt \
+  sim/legacy/ColdChain.kt \
   app/src/main/java/com/mizan/launcher/core/DeathCapture.kt \
   sim/SimMain.kt \
   -include-runtime -d sim/sim.jar

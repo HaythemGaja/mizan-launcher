@@ -129,7 +129,7 @@ object RemoteServer {
                         connections.add(conn)
                         try {
                             executor.execute {
-                                try { handleConnection(conn, prefs) }
+                                try { handleConnection(conn, prefs, ctx.applicationContext) }
                                 finally { connections.remove(conn) }
                             }
                         } catch (e: RejectedExecutionException) {
@@ -171,7 +171,7 @@ object RemoteServer {
         boundAddress = null
     }
 
-    private class PrefsStore(private val prefs: Prefs) : RemoteProtocol.Store {
+    private class PrefsStore(private val prefs: Prefs, private val ctx: Context) : RemoteProtocol.Store {
         override var pairingCode: String
             get() = prefs.pairingCode
             set(v) { prefs.pairingCode = v }
@@ -194,7 +194,7 @@ object RemoteServer {
             set(v) { prefs.arrowPin = v }
         override val libraryTitles: Int
             get() = try {
-                TrackerClient.memoOrNull()?.tracked?.size ?: 0
+                IptvClient.storeIndex(ctx)?.let { it.liveCount + it.vodCount + it.seriesCount } ?: 0
             } catch (e: Exception) {
                 0
             }
@@ -209,7 +209,7 @@ object RemoteServer {
             set(v) { prefs.remoteLockoutUntilMs = v }
     }
 
-    private fun handleConnection(conn: Socket, prefs: Prefs) {
+    private fun handleConnection(conn: Socket, prefs: Prefs, ctx: Context) {
         try {
             conn.soTimeout = 10_000
             val (status, payload) = try {
@@ -217,7 +217,7 @@ object RemoteServer {
                 // Serialize the read/modify/write lockout counters across phones.
                 val json = synchronized(commandLock) {
                     if (!prefs.remoteEnabled) "{\"ok\":false,\"error\":\"disabled\"}"
-                    else RemoteProtocol.handle(body, System.currentTimeMillis(), PrefsStore(prefs))
+                    else RemoteProtocol.handle(body, System.currentTimeMillis(), PrefsStore(prefs, ctx))
                 }
                 val httpStatus = when {
                     json.contains("\"ok\":true") -> 200

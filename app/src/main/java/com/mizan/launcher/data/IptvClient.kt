@@ -116,7 +116,7 @@ object IptvClient {
         account(ctx).isConfigured || m3uUrl(ctx).isNotEmpty()
 
     /** Hash of the source identity (server, user, URLs — NEVER the password). */
-    private fun fingerprint(ctx: Context): Int {
+    internal fun fingerprint(ctx: Context): Int {
         val a = account(ctx)
         return (a.server + "|" + a.user + "|" + m3uUrl(ctx) + "|" + epgUrl(ctx)).hashCode()
     }
@@ -202,6 +202,8 @@ object IptvClient {
                 // Series-body migration is best-effort; the read
                 // fallback keeps working if it fails.
             }
+            runCatching { loadIndex(appCtx)?.takeIf { it.fingerprint == fingerprint(appCtx) }?.let { database(appCtx,it) } }
+                .onFailure { DiagLog.note("IPTV archive import deferred") }
             storeReady = true
         }
     }
@@ -252,7 +254,12 @@ object IptvClient {
     }
 
     /** Delete the whole store (Settings › Clear sources): files + memos; prefs untouched. */
-    fun clearStore(ctx: Context) {
+    private val publicationLock = Any()
+    @Volatile private var clearGeneration = 0L
+
+    fun clearStore(ctx: Context) = synchronized(publicationLock) {
+        clearGeneration++
+        CatalogDatabase.get(ctx).clear()
         try {
             val dir = storeDir(ctx)
             dir.listFiles()?.forEach { f ->
@@ -285,6 +292,8 @@ object IptvClient {
      * the stamp check keeps repeat reads to a stat.
      */
     private fun loadIndex(ctx: Context): IptvStore.Index? {
+        val db = CatalogDatabase.get(ctx)
+        if (db.state() != null) return db.index()
         val f = storeFile(ctx, IptvStore.FILE_INDEX)
         if (!f.isFile) {
             indexMemo = null
@@ -310,9 +319,15 @@ object IptvClient {
         return if (idx.fingerprint == fingerprint(ctx)) idx else null
     }
 
+    /** Resolve a legacy catalogue before building shelves from its category counts. Worker threads only. */
+    internal fun readySnapshot(ctx: Context): Snapshot {
+        storeIndex(ctx)?.let { database(ctx,it) }
+        return snapshot(ctx)
+    }
+
     /** A cheap store generation stamp (fetchedAt ^ fingerprint) for caller-side memos. */
     fun storeStamp(ctx: Context): Long =
-        storeIndex(ctx)?.let { it.fetchedAt * 31L + it.fingerprint.toLong() } ?: 0L
+        storeIndex(ctx)?.let { ((it.fetchedAt * 31L + it.fingerprint) * 31L + it.liveCount) * 31L + it.seriesCount } ?: 0L
 
     /**
      * What the UI needs synchronously: the categories per kind
@@ -404,26 +419,7 @@ object IptvClient {
     ): SlicePage {
         return try {
             val idx = storeIndex(ctx) ?: return SlicePage(kind)
-            val f = storeFile(ctx, fileFor(kind))
-            if (!f.isFile) return SlicePage(kind)
-            val total = knownTotal(idx, kind, catKey, query, excludeCats)
-            f.bufferedReader().use { reader ->
-                val lines = reader.lineSequence()
-                when (kind) {
-                    IptvLogic.KIND_VOD -> {
-                        val s = IptvStore.sliceVods(lines, catKey, query, excludeCats, offset, limit, total)
-                        SlicePage(kind, vods = s.items, total = s.total)
-                    }
-                    IptvLogic.KIND_SERIES -> {
-                        val s = IptvStore.sliceSeries(lines, catKey, query, excludeCats, offset, limit, total)
-                        SlicePage(kind, series = s.items, total = s.total)
-                    }
-                    else -> {
-                        val s = IptvStore.sliceLive(lines, catKey, query, excludeCats, offset, limit, total)
-                        SlicePage(kind, live = s.items, total = s.total)
-                    }
-                }
-            }
+            database(ctx,idx).page(kind,catKey,query,excludeCats,offset,limit)
         } catch (e: Exception) {
             SlicePage(kind)
         }
@@ -453,143 +449,34 @@ object IptvClient {
 
     // ------------------------------------------------------------ lookups + tuples
 
-    /** First live channel with this (source, id). WORKER THREADS ONLY; null = absent. */
-    fun findLiveBlocking(ctx: Context, source: String, id: Long): IptvLogic.LiveChannel? {
-        return try {
-            if (storeIndex(ctx) == null) return null
-            val f = storeFile(ctx, IptvStore.FILE_LIVE)
-            if (!f.isFile) return null
-            f.bufferedReader().use { reader ->
-                IptvStore.findLive(reader.lineSequence(), source, id)
-            }
-        } catch (e: Exception) {
-            null
-        }
+    private fun database(ctx: Context, idx: IptvStore.Index): CatalogDatabase = CatalogDatabase.get(ctx).also {
+        it.importLegacy(storeDir(ctx),idx)
     }
 
-    /** First movie with this id. WORKER THREADS ONLY; null = absent. */
-    fun findVodBlocking(ctx: Context, id: Long): IptvLogic.VodItem? {
-        return try {
-            if (storeIndex(ctx) == null) return null
-            val f = storeFile(ctx, IptvStore.FILE_VOD)
-            if (!f.isFile) return null
-            f.bufferedReader().use { reader ->
-                IptvStore.findVod(reader.lineSequence(), id)
-            }
-        } catch (e: Exception) {
-            null
-        }
+    private fun payload(ctx: Context, kind: String, id: Long, source: String? = null): String? {
+        val idx = storeIndex(ctx) ?: return null
+        return database(ctx,idx).find(kind,id,source)
     }
-
-    /** First series with this id. WORKER THREADS ONLY; null = absent. */
-    fun findSeriesBlocking(ctx: Context, id: Long): IptvLogic.SeriesItem? {
-        return try {
-            if (storeIndex(ctx) == null) return null
-            val f = storeFile(ctx, IptvStore.FILE_SERIES)
-            if (!f.isFile) return null
-            f.bufferedReader().use { reader ->
-                IptvStore.findSeries(reader.lineSequence(), id)
-            }
-        } catch (e: Exception) {
-            null
-        }
+    internal fun liveNeighbors(ctx: Context, channel: PlayItem): List<IptvLogic.LiveChannel> {
+        val idx = storeIndex(ctx) ?: return emptyList()
+        return database(ctx,idx).liveNeighbors(channel)
     }
+    fun findLiveBlocking(ctx: Context, source: String, id: Long) = payload(ctx,"live",id,source)?.let(IptvStore::decodeLive)
+    fun findVodBlocking(ctx: Context, id: Long) = payload(ctx,"vod",id)?.let(IptvStore::decodeVod)
+    fun findSeriesBlocking(ctx: Context, id: Long) = payload(ctx,"series",id)?.let(IptvStore::decodeSeries)
 
-    /**
-     * v3.5 (spec §35): the match catalogue, streamed key-only.
-     *
-     * This REPLACES tuplesBlocking + its permanent tuplesMemo.
-     * The old shape memoized ~47k (id, title, year) tuples
-     * FOREVER (fresh name strings decoded from disk), and the
-     * match then built a second 47k keyed list on top — tuples +
-     * keyed + index held at once, and the tuples never left.
-     * That permanent retention, stacked on the tracker parse +
-     * discovery hydration running in parallel, is the cold-start
-     * peak that gets the process low-memory-killed.
-     *
-     * The new shape streams each store file ONCE per call and
-     * keys each line immediately (core/WatchMatch.keyOnlyOf),
-     * dropping the name at key time: the caller holds ONLY
-     * (iptvId, squash key, year) triples, transiently, for the
-     * duration of its match run — never memoized, never shared.
-     * The returned lists are caller-owned and released when the
-     * run ends. WORKER THREADS ONLY.
-     *
-     * v2.5's rule survives unchanged: unbounded data never
-     * crosses to the main thread — consumers load on their own
-     * worker thread and only FINISHED, bounded results (the
-     * ~60-entry match table) are posted back.
-     */
-    fun keyedCatalogue(ctx: Context): Pair<List<com.mizan.launcher.core.WatchMatch.KeyOnly>, List<com.mizan.launcher.core.WatchMatch.KeyOnly>>? {
-        return try {
-            if (storeIndex(ctx) == null) return null
-            val series = ArrayList<com.mizan.launcher.core.WatchMatch.KeyOnly>()
-            val vods = ArrayList<com.mizan.launcher.core.WatchMatch.KeyOnly>()
-            val sf = storeFile(ctx, IptvStore.FILE_SERIES)
-            if (sf.isFile) {
-                sf.bufferedReader().use { r ->
-                    for (line in r.lineSequence()) {
-                        val s = IptvStore.decodeSeries(line) ?: continue
-                        // The name string dies here: only the key survives.
-                        series.add(com.mizan.launcher.core.WatchMatch.keyOnlyOf(s.id, s.name, s.year))
-                    }
-                }
-            }
-            val vf = storeFile(ctx, IptvStore.FILE_VOD)
-            if (vf.isFile) {
-                vf.bufferedReader().use { r ->
-                    for (line in r.lineSequence()) {
-                        val v = IptvStore.decodeVod(line) ?: continue
-                        vods.add(com.mizan.launcher.core.WatchMatch.keyOnlyOf(v.id, v.name, v.year))
-                    }
-                }
-            }
-            Pair(series, vods)
-        } catch (e: Exception) {
-            // A catalogue read failure degrades to "no matches", never a crash.
-            null
+    fun hiddenCategories(ctx: Context): Set<String> {
+        val p = Prefs(ctx)
+        val cats = snapshot(ctx).allCats().associateBy { it.key }.toMutableMap()
+        val keys = com.mizan.launcher.core.IptvLocks.decodeKeys(p.iptvLockedCats)
+        for (key in keys) {
+            val parts = key.split(":",limit=3)
+            if(parts.size == 3) cats.putIfAbsent(key,IptvLogic.Category(parts[2],parts[2],parts[0],parts[1]))
         }
-    }
-
-    /**
-     * v3.6 (ask 53, step 6): the catalogue as a re-openable
-     * key-only SEQUENCE — one line at a time, keyed and
-     * dropped, never a materialised list. [kind] is
-     * "series" or "vod" (IptvLogic kinds). Each call to
-     * the returned factory re-opens the store file, so a
-     * streamed matcher can scan exact, then contains,
-     * without retaining anything between passes. WORKER
-     * THREADS ONLY (the sequence pulls from disk as it
-     * is consumed).
-     */
-    fun keyFactory(ctx: Context, kind: String): () -> Sequence<com.mizan.launcher.core.WatchMatch.KeyOnly> {
-        val appCtx = ctx.applicationContext
-        val fileName = if (kind == IptvLogic.KIND_VOD) IptvStore.FILE_VOD else IptvStore.FILE_SERIES
-        return {
-            sequence {
-                try {
-                    val f = storeFile(appCtx, fileName)
-                    if (f.isFile) {
-                        f.bufferedReader().use { r ->
-                            for (line in r.lineSequence()) {
-                                val key = if (kind == IptvLogic.KIND_VOD) {
-                                    IptvStore.decodeVod(line)?.let {
-                                        com.mizan.launcher.core.WatchMatch.keyOnlyOf(it.id, it.name, it.year)
-                                    }
-                                } else {
-                                    IptvStore.decodeSeries(line)?.let {
-                                        com.mizan.launcher.core.WatchMatch.keyOnlyOf(it.id, it.name, it.year)
-                                    }
-                                }
-                                if (key != null) yield(key)
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    // A catalogue read failure degrades to "no matches", never a crash.
-                }
-            }
-        }
+        return com.mizan.launcher.core.IptvLocks.hiddenKeys(cats.values.toList(),
+            com.mizan.launcher.core.IptvLocks.decodeKeys(p.iptvLockedCats),
+            com.mizan.launcher.core.IptvLocks.decodeStamps(p.iptvCatUnlockStamps),
+            p.unlockGraceMinutes, System.currentTimeMillis(), sessionStartMs, p.arrowPin.isNotEmpty())
     }
 
     /**
@@ -923,6 +810,7 @@ object IptvClient {
     }
 
     private fun ingestOnce(appCtx: Context) {
+        val generation = clearGeneration
         val acct = account(appCtx)
         val m3u = m3uUrl(appCtx)
         val epgM = epgUrl(appCtx)
@@ -963,6 +851,9 @@ object IptvClient {
             totalItems++
         }
 
+        val episodeTmp = tmpFile(dir,"episodes")
+        val episodeWriter = episodeTmp.bufferedWriter()
+        val m3uShows = HashSet<Long>()
         val liveWriter = liveTmp.bufferedWriter()
         val vodWriter = vodTmp.bufferedWriter()
         val seriesWriter = seriesTmp.bufferedWriter()
@@ -1083,13 +974,24 @@ object IptvClient {
                     stream.bufferedReader(Charsets.UTF_8).useLines { lines ->
                         for (line in lines) {
                             streamer.feed(line)?.let { ch ->
-                                liveWriter.write(IptvStore.encodeLive(ch))
-                                liveWriter.newLine()
-                                liveCount++
-                                noteItem(ch.catKey)
-                                if (liveCount % 500 == 0) {
-                                    updateProgress("Playlist", totalItems)
+                                val media = com.mizan.launcher.core.PlaylistEntry(ch)
+                                when (media.kind) {
+                                    "vod" -> {
+                                        val m = media.movie()
+                                        vodWriter.appendLine(IptvStore.encodeVod(m)); vodCount++; noteItem(m.catKey)
+                                        catMeta[m.catKey]=IptvLogic.Category(ch.categoryId,ch.categoryName,"m3u","vod")
+                                    }
+                                    "episode" -> {
+                                        val show = media.series()
+                                        if(m3uShows.add(show.id)) {
+                                            seriesWriter.appendLine(IptvStore.encodeSeries(show)); seriesCount++; noteItem(show.catKey)
+                                            catMeta[show.catKey]=IptvLogic.Category(ch.categoryId,ch.categoryName,"m3u","series")
+                                        }
+                                        episodeWriter.appendLine(media.episodeFields().joinToString("|",transform=IptvLogic::esc))
+                                    }
+                                    else -> { liveWriter.appendLine(IptvStore.encodeLive(ch)); liveCount++; noteItem(ch.catKey) }
                                 }
+                                if(totalItems % 500 == 0) updateProgress("Playlist",totalItems)
                             }
                         }
                     }
@@ -1097,10 +999,11 @@ object IptvClient {
                 if (ansM3u) anyAnswered = true
                 results.add(IptvStore.EndpointResult(attempted = true, ok = okM3u))
                 if (okM3u) {
-                    for (cat in streamer.categories) catMeta[cat.key] = cat
+                    for (cat in streamer.categories) if (cat.key in catCounts) catMeta[cat.key] = cat
                 }
             }
         } finally {
+            episodeWriter.close()
             try { liveWriter.close() } catch (e: Exception) {
                 // Close failure surfaces through file state at swap time.
             }
@@ -1138,6 +1041,7 @@ object IptvClient {
 
         // ---------------- EPG (only onto a swapped catalogue; its
         // own success swaps its own file — the guide is auxiliary).
+        var epgReady = false
         var epgChannels = if (oldIndex != null) oldIndex.epgChannels else 0
         var epgAt = if (oldIndex != null) oldIndex.epgAt else 0L
         val epgKeys = HashSet<String>()
@@ -1184,7 +1088,8 @@ object IptvClient {
                 }
             }
             if (epgOk) {
-                if (swapFile(epgTmp, storeFile(appCtx, IptvStore.FILE_EPG))) {
+                epgReady = true
+                run {
                     epgChannels = seenChannels.size
                     epgAt = System.currentTimeMillis()
                 }
@@ -1196,9 +1101,6 @@ object IptvClient {
         }
 
         // ---------------- swap the catalogue + write the index
-        swapFile(liveTmp, storeFile(appCtx, IptvStore.FILE_LIVE))
-        swapFile(vodTmp, storeFile(appCtx, IptvStore.FILE_VOD))
-        swapFile(seriesTmp, storeFile(appCtx, IptvStore.FILE_SERIES))
         val cats = catMeta.values.map { cat ->
             IptvStore.CatCount(
                 id = cat.id, name = cat.name, source = cat.source,
@@ -1209,22 +1111,22 @@ object IptvClient {
             fetchedAt = System.currentTimeMillis(),
             fingerprint = fp,
             liveCount = liveCount, vodCount = vodCount, seriesCount = seriesCount,
-            liveBytes = storeFile(appCtx, IptvStore.FILE_LIVE).length(),
-            vodBytes = storeFile(appCtx, IptvStore.FILE_VOD).length(),
-            seriesBytes = storeFile(appCtx, IptvStore.FILE_SERIES).length(),
+            liveBytes = liveTmp.length(),
+            vodBytes = vodTmp.length(),
+            seriesBytes = seriesTmp.length(),
             epgChannels = epgChannels, epgAt = epgAt,
             cats = cats
         )
-        try {
-            indexTmp.writeText(IptvStore.encodeIndex(newIndex))
-            swapFile(indexTmp, storeFile(appCtx, IptvStore.FILE_INDEX))
-        } catch (e: Exception) {
-            Prefs.noteError(appCtx, "iptvIndex", sanitized(e))
+        synchronized(publicationLock) {
+            if (generation != clearGeneration || fp != fingerprint(appCtx) || !anyConfigured(appCtx)) return
+            CatalogDatabase.get(appCtx).publish(newIndex,liveTmp,vodTmp,seriesTmp,episodeTmp)
+            if (epgReady) swapFile(epgTmp, storeFile(appCtx,IptvStore.FILE_EPG))
+            else if (oldIndex == null) storeFile(appCtx,IptvStore.FILE_EPG).delete()
+            listOf(liveTmp,vodTmp,seriesTmp,episodeTmp,epgTmp).forEach { it.delete() }
+            indexMemo = null
+            indexMemoStamp = ""
+            epgIndexCache = null
         }
-        indexMemo = null
-        indexMemoStamp = ""
-        // v3.5: no tuples memo remains to clear (see keyedCatalogue).
-        epgIndexCache = null
 
         val kind = IptvStatus.classify(
             anyConfigured = true,
@@ -1336,6 +1238,7 @@ object IptvClient {
             IptvLogic.apiUrl(acct, "get_series_info", mapOf("series_id" to seriesId.toString())),
             MAX_CATALOGUE_BYTES
         )
+        if (body != null && IptvLogic.parseSeriesInfo(body,seriesId) != null) writeSeriesInfoFile(ctx,seriesId,body)
         return when {
             body != null -> Pair(body, null)
             code == 401 || code == 403 -> Pair(null, "auth")
@@ -1497,6 +1400,36 @@ object IptvClient {
         }
     }
 
+    fun cachedEpisodes(ctx:Context,s:IptvLogic.SeriesItem):List<PlayItem> {
+        val info=if (s.source=="m3u") CatalogDatabase.get(ctx).episodes(s) else cachedSeriesInfo(ctx,s.id)
+        return info?.seasons.orEmpty().sortedBy { it.number }.flatMap { it.episodes.sortedWith(compareBy({ e -> e.num },{ e -> e.id })) }.map { e ->
+            PlayItem("episode",s.source,e.id,"${s.name} · S${e.season} E${e.num}",s.cover,e.title,e.ext,s.catKey,e.directUrl,s.id)
+        }
+    }
+
+    fun nearbyProgrammes(ctx:Context, channels:List<IptvLogic.LiveChannel>, now:Long):Pair<List<PlayItem>,List<PlayItem>> {
+        val file=storeFile(ctx,IptvStore.FILE_EPG)
+        if(!file.isFile || storeIndex(ctx)==null) return emptyList<PlayItem>() to emptyList()
+        val byId=channels.associateBy { it.epgId.ifBlank { it.id.toString() } }
+        val past=java.util.PriorityQueue<Pair<Long,PlayItem>>(compareBy { it.first })
+        val future=java.util.PriorityQueue<Pair<Long,PlayItem>>(compareByDescending { it.first })
+        file.forEachLine { line ->
+            val pr=IptvStore.decodeEpg(line) ?: return@forEachLine
+            val c=byId[pr.channelId] ?: return@forEachLine
+            val live=PlayItem("live",c.source,c.id.toString(),c.name,c.icon,c.categoryName,catKey=c.catKey,
+                directUrl=c.directUrl,tvArchive=c.tvArchive,epgId=c.epgId)
+            if(c.hasArchive && pr.stopMs<=now && pr.startMs>=now-c.archiveDays.coerceAtLeast(1)*86400000L) {
+                past.add(pr.stopMs to live.copy(kind=KIND_SHIFT,title=pr.title,meta=c.name,shiftStartMs=pr.startMs,
+                    shiftDurationMin=((pr.stopMs-pr.startMs+59999)/60000).toInt().coerceAtLeast(1)))
+                if(past.size>12) past.poll()
+            } else if(pr.startMs>now && pr.startMs<now+7*86400000L) {
+                future.add(pr.startMs to live.copy(meta=pr.title,shiftStartMs=pr.startMs))
+                if(future.size>12) future.poll()
+            }
+        }
+        return past.sortedByDescending { it.first }.map { it.second } to future.sortedBy { it.first }.map { it.second }
+    }
+
     /** The timeshift pseudo-kind for [PlayItem] (catch-up streams). */
     const val KIND_SHIFT = "shift"
 }
@@ -1524,22 +1457,7 @@ data class PlayItem(
     /** Xtream live only: the channel's tv_archive flag + EPG id (catch-up, §20.10). */
     val tvArchive: Int = 0,
     val epgId: String = "",
-    /**
-     * v2.3 Watch auto-mark token: the TRACKER coordinates of this
-     * play (TMDB id + type + season/episode), set only by
-     * Watch-initiated plays. When the play completes (ended or
-     * ≥90% watched), the player hands the item to
-     * [PlayQueue.completionHandler], which queues the tracker's
-     * mark_watched. Plain IPTV plays leave these empty and never
-     * auto-mark. Ids only — no credentials, nothing sensitive.
-     */
-    val markTmdbId: Long = 0L,
-    val markType: String = "",
-    val markSeason: Int = 0,
-    val markEpisode: Int = 0
 ) {
-    /** True when this play carries tracker coordinates to auto-mark on completion. */
-    val hasMarkToken: Boolean get() = markTmdbId > 0L
     /** Resume-store identity (live/shift items never resume). */
     val resumeKey: String get() = IptvLogic.resumeKey(kind, source, id)
     val seekable: Boolean
@@ -1560,16 +1478,6 @@ object PlayQueue {
 
     @Volatile
     var index: Int = 0
-
-    /**
-     * v2.3: invoked by the player (with itself as the Activity)
-     * when a token-carrying play completes — see [PlayItem]'s
-     * mark fields. Set by data/WatchPlay on every Watch launch;
-     * the handler itself ignores tokenless items, so a later plain
-     * IPTV play can never auto-mark by accident.
-     */
-    @Volatile
-    var completionHandler: ((android.app.Activity, PlayItem) -> Unit)? = null
 
     fun set(list: List<PlayItem>, startIndex: Int) {
         items = list

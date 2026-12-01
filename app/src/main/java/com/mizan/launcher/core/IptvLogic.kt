@@ -145,10 +145,10 @@ object IptvLogic {
         val categoryId: String, val categoryName: String,
         val ext: String, val rating: String,
         /** v2.3: release year when the panel volunteers one (0 = unknown) — a Watch-match tie-breaker. */
-        val year: Int = 0
+        val year: Int = 0, val source: String = SRC_XTREAM, val directUrl: String = ""
     ) {
-        val catKey: String get() = "$SRC_XTREAM:${KIND_VOD}:$categoryId"
-        val key: String get() = "$SRC_XTREAM:${KIND_VOD}:$id"
+        val catKey: String get() = "$source:${KIND_VOD}:$categoryId"
+        val key: String get() = "$source:${KIND_VOD}:$id"
     }
 
     data class SeriesItem(
@@ -156,15 +156,15 @@ object IptvLogic {
         val categoryId: String, val categoryName: String,
         val rating: String, val plot: String,
         /** v2.3: first-air year when the panel volunteers one (0 = unknown) — a Watch-match tie-breaker. */
-        val year: Int = 0
+        val year: Int = 0, val source: String = SRC_XTREAM, val directUrl: String = ""
     ) {
-        val catKey: String get() = "$SRC_XTREAM:${KIND_SERIES}:$categoryId"
-        val key: String get() = "$SRC_XTREAM:${KIND_SERIES}:$id"
+        val catKey: String get() = "$source:${KIND_SERIES}:$categoryId"
+        val key: String get() = "$source:${KIND_SERIES}:$id"
     }
 
     data class Episode(
         val id: String, val title: String, val season: Int, val num: Int,
-        val ext: String, val durationSecs: Int
+        val ext: String, val durationSecs: Int, val directUrl: String = ""
     )
 
     data class Season(val number: Int, val episodes: List<Episode>)
@@ -452,12 +452,12 @@ object IptvLogic {
     )
 
     fun favOf(vod: VodItem): FavEntry = FavEntry(
-        KIND_VOD, SRC_XTREAM, vod.id.toString(), vod.name,
-        vod.icon, vod.ext, vod.catKey, ""
+        KIND_VOD, vod.source, vod.id.toString(), vod.name,
+        vod.icon, vod.ext, vod.catKey, vod.directUrl
     )
 
     fun favOf(series: SeriesItem): FavEntry = FavEntry(
-        KIND_SERIES, SRC_XTREAM, series.id.toString(), series.name,
+        KIND_SERIES, series.source, series.id.toString(), series.name,
         series.cover, "", series.catKey, ""
     )
 
@@ -500,7 +500,7 @@ object IptvLogic {
         val key: String, val kind: String, val id: String,
         val title: String, val icon: String, val meta: String,
         val posMs: Long, val durMs: Long, val updatedAt: Long,
-        val catKey: String, val ext: String, val directUrl: String
+        val catKey: String, val ext: String, val directUrl: String, val seriesId: Long = 0L
     ) {
         val progress: Float
             get() = if (durMs > 0) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else -1f
@@ -517,7 +517,7 @@ object IptvLogic {
     fun encodeResume(list: List<ResumeEntry>): String = list.joinToString("\n") { e ->
         listOf(
             e.key, e.kind, e.id, e.posMs.toString(), e.durMs.toString(),
-            e.updatedAt.toString(), e.catKey, e.ext, e.directUrl, e.title, e.icon, e.meta
+            e.updatedAt.toString(), e.catKey, e.ext, e.directUrl, e.title, e.icon, e.meta, e.seriesId.toString()
         ).joinToString("|") { esc(it) }
     }
 
@@ -526,7 +526,7 @@ object IptvLogic {
         val out = ArrayList<ResumeEntry>()
         for (line in raw.split('\n')) {
             if (line.isBlank()) continue
-            val f = fields(line, 12)
+            val f = fields(line, 13)
             if (f[0].isEmpty()) continue
             out.add(
                 ResumeEntry(
@@ -534,7 +534,7 @@ object IptvLogic {
                     meta = f[11], posMs = f[3].toLongOrNull() ?: 0L,
                     durMs = f[4].toLongOrNull() ?: 0L,
                     updatedAt = f[5].toLongOrNull() ?: 0L,
-                    catKey = f[6], ext = f[7], directUrl = f[8]
+                    catKey = f[6], ext = f[7], directUrl = f[8], seriesId = f[12].toLongOrNull() ?: 0L
                 )
             )
         }

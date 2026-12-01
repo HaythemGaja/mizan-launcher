@@ -50,43 +50,6 @@ class App : Application() {
             // A prefs hiccup must never block process start.
         }
         IptvClient.ensureStore(this)
-        // v3.1 (ask 38): warm the home-cache mirror metadata on
-        // its own worker so a prefs wipe still leaves last-known
-        // tracker data for the first home build of this process.
-        // v3.5: metadata only (section -> length) — the old shape
-        // read all five documents into memory here, duplicating
-        // the prefs copies before the first frame.
-        com.mizan.launcher.data.TrackerClient.warmDiskMirror(this)
-        // v3.5 (spec §35): the ONLY process-start data warm is the
-        // SLIM warm — a <= 512 KB read + small parse on its worker
-        // that lets the first frame paint tracker rows. The v3.4
-        // shape also kicked the full memo parse + the discovery
-        // hydration here, stacking them on the open path beside
-        // each other; both now belong to the cold chain, which
-        // runs them sequentially AFTER first frame + survival.
-        // A slim miss simply leaves the memo empty (shell rows
-        // until the chain lands) — it never parses.
-        try {
-            com.mizan.launcher.data.TrackerClient.warmSlimAsync(this) { }
-        } catch (e: Exception) {
-            // Warm-up is an optimisation; the chain warms on survival.
-        }
-        // v3.9: the store warm as a head start, beside the
-        // slim — on his TV the slim is absent (v1 rejected,
-        // v2 never written by the store path), so the slim
-        // kick alone left every fresh process memo-less
-        // until the cold chain's survival + steps. Store
-        // line reads are bounded like the slim's; both
-        // kicks are single-flight and neither parses JSON.
-        // If the slim hits first, the store warm's install
-        // replaces it with the record (a superset); if the
-        // store lands first, the slim kick refuses to
-        // clobber it (v3.8 guard).
-        try {
-            com.mizan.launcher.data.TrackerClient.warmStoreMemoAsync(this) { }
-        } catch (e: Exception) {
-            // Warm-up is an optimisation; the chain warms on survival.
-        }
         // v3.19: re-arm the phone-remote listener when it was
         // left enabled (MainActivity does the same on home
         // start; start() is idempotent).

@@ -158,9 +158,8 @@ class MainActivity : Activity() {
 
         box.addView(label("Home style"))
         val styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        styleRow.addView(button("Clean") { sendStyle("clean") })
+        styleRow.addView(button("Cinema") { sendStyle("cinema") })
         styleRow.addView(button("TV") { sendStyle("tv") })
-        styleRow.addView(button("Watch") { sendStyle("watch") })
         box.addView(styleRow)
 
         box.addView(label("Wallpaper / theme"))
@@ -255,7 +254,7 @@ class MainActivity : Activity() {
     }
 
     private fun styleName(style: String): String = when (style) {
-        "clean" -> "Clean Tracker"
+        "cinema", "clean" -> "Cinema"
         "tv" -> "TV"
         "watch" -> "Watch"
         else -> style

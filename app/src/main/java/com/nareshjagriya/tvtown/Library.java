@@ -78,6 +78,25 @@ final class Library {
         return ctx.getSharedPreferences("library", Context.MODE_PRIVATE);
     }
 
+    static Tmdb.Title fromEntry(Library.Entry e) {
+        int id = e.tmdbId > 0 ? e.tmdbId : 0;
+        Tmdb.Title t = new Tmdb.Title(id, e.type, e.title, "", e.year > 0 ? e.year + "-01-01" : "", 0, e.imdb, null, null);
+        if (id == 0 && e.key.startsWith("jw:")) t.jwId = e.key.substring(3);
+        if (e.key.startsWith("iptv|")) {
+            String[] fields = e.key.split("[|]",3);
+            if (fields.length == 3) {
+                t.iptvKind = fields[1];
+                try { t.iptvId = Long.parseLong(fields[2]); } catch (NumberFormatException ignored) {}
+                t.jwId = fields[1]+fields[2];
+            }
+        }
+        t.posterUrl = e.poster;
+        t.tomato = e.tomato;
+        t.language = e.language;
+        t.genreCodes = new ArrayList<>(e.genres);
+        return t;
+    }
+
     static Entry get(Context ctx, String key) {
         String s = prefs(ctx).getString(key, null);
         if (s == null) return null;

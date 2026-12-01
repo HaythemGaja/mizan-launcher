@@ -12,56 +12,21 @@ import com.mizan.launcher.data.StartupHealthStore
 import com.mizan.launcher.data.TownGate
 import com.mizan.launcher.data.TownIptvBridge
 import com.mizan.launcher.data.TownLaunchGate
-import com.mizan.launcher.data.TownLibraryBridge
+import com.mizan.launcher.data.IptvClient
+import com.mizan.launcher.data.IptvShelves
+import com.mizan.launcher.data.PlayItem
+import com.mizan.launcher.data.PlayQueue
 import com.nareshjagriya.tvtown.HomeView
 import kotlin.concurrent.thread
 
-/**
- * tvtown-merge Phase 2 (v3.24): the Cinema home's host — TV
- * Town's own MainActivity (its proven HomeView hosting: the
- * Listener surface, the network/drive receivers, the minute
- * tick, the updater check), subclassed so Sreeb can wire its
- * features into the Town home without forking any of that.
- *
- * Why a subclass: HomeView's Listener is package-private to
- * the town code, so the ONLY way to host HomeView is through
- * town MainActivity — and subclassing inherits its hosting
- * wholesale instead of re-implementing (and drifting from)
- * it. This activity is NOT a HOME entry and never will be:
- * Sreeb's MainActivity stays the only HOME activity and
- * forwards here (its own task) when the effective style is
- * Cinema. When the style stops being Cinema (a switch in
- * Settings, safe mode, the safe shell), this host finishes
- * and the user lands back on Sreeb's MainActivity, which
- * builds the newly effective home.
- *
- * What the subclass changes, all of it Sreeb wiring:
- *  - app launches (dock + All Apps grid + search) pass
- *    through Sreeb's app-lock gate — the exact check and
- *    dialogs MainActivity.gateLockedApp uses;
- *  - the top bar's gear opens SREEb Settings, not Android's;
- *  - the dock is the ACTIVE Sreeb profile's favorites, in
- *    their saved order, then All apps (HomeView dock
- *    override);
- *  - the hero is fed from the IPTV library through
- *    TownIptvBridge rows (Play on it is bridged, as in
- *    Phase 1);
- *  - the covers' Down sequence gains Sreeb's own Continue /
- *    Up Next / Missed shelves through TownLibraryBridge, and
- *    playing one keeps full tracker semantics;
- *  - the dock's tile row gains Library and Live TV tiles
- *    opening Sreeb's LibraryActivity / IptvActivity.
- *
- * Town's per-profile data is NOT separated by Sreeb
- * profile: TV Town keeps one store of its own (its Continue
- * list, watchlist, carousel, Customize) shared by whoever
- * is signed in — only the Sreeb-fed surfaces above (dock
- * favorites, library shelves) follow the active profile,
- * because they read the profile-scoped Sreeb stores live.
- * That is stated, not faked: see MERGE_TVTOWN.md Phase 2.
- */
+/** TV Town presentation of the active IPTV library and favorite apps. */
 class CinemaHomeActivity : com.nareshjagriya.tvtown.MainActivity(),
     HomeView.SreebHost, HomeView.LaunchGate, TownLaunchGate {
+
+    private val events=android.os.Handler(android.os.Looper.getMainLooper())
+    private val cleared=Runnable { StartupHealthStore.markCleared(this) }
+    private var visible=false
+    private val onRemote: () -> Unit = { runOnUiThread { if (visible) refreshHome() } }
 
     private val sreebPrefs: Prefs by lazy { Prefs(this) }
 
@@ -89,34 +54,40 @@ class CinemaHomeActivity : com.nareshjagriya.tvtown.MainActivity(),
 
     override fun onResume() {
         super.onResume()
-        // The style moved on (Settings switch, safe mode, safe
-        // shell): leave, revealing Sreeb's MainActivity, which
-        // builds the effective home. Checked AFTER super so the
-        // town lifecycle stays paired.
-        if (!stillCinema()) {
+        visible=true
+        TownGate.searchGate = this
+        com.mizan.launcher.data.RemoteRefresh.onRefresh=onRemote
+        refreshHome()
+    }
+
+    private fun refreshHome() {
+        if(intent.getBooleanExtra("primary_home",false) && (sreebPrefs.safeMode || StartupHealthStore.safeShellArmed || sreebPrefs.homeStyle!="cinema")) {
             finish()
             return
         }
-        TownGate.searchGate = this
+        if(sreebPrefs.remoteRefreshPending) {
+            sreebPrefs.remoteRefreshPending=false
+            if(IptvClient.anyConfigured(this)) IptvClient.refreshAsync(this,true) { runOnUiThread { if(visible && !IptvClient.isIngesting()) pushSreebHome() } }
+        }
         pushSreebHome()
+        homeView()?.post { com.mizan.launcher.data.DiagLog.recordFirstFrame(this) }
+        events.removeCallbacks(cleared)
+        events.postDelayed(cleared,10000)
     }
 
     override fun onPause() {
+        visible=false
+        events.removeCallbacks(cleared)
+        if(com.mizan.launcher.data.RemoteRefresh.onRefresh === onRemote) com.mizan.launcher.data.RemoteRefresh.onRefresh=null
+        generation++
         if (TownGate.searchGate === this) TownGate.searchGate = null
         super.onPause()
     }
 
-    /** The effective-style rule, identical to MainActivity.homeStyleKey: safe anything forces TV. */
-    private fun stillCinema(): Boolean {
-        return try {
-            val p = sreebPrefs
-            !p.safeMode && !StartupHealthStore.safeShellArmed && HomeStyle.isCinema(p.homeStyle)
-        } catch (e: Exception) {
-            false
-        }
+    @Deprecated("TV remote back")
+    override fun onBackPressed() {
+        if (homeView()?.hasOpenLayer() == true || intent.getBooleanExtra("primary_home",false)) super.onBackPressed() else finish()
     }
-
-    // ------------------------------------------------------------ Sreeb wiring pushes
 
     private fun pushSreebHome() {
         val wheel = homeView() ?: return
@@ -130,69 +101,66 @@ class CinemaHomeActivity : com.nareshjagriya.tvtown.MainActivity(),
         } catch (e: Exception) {
             // The dock keeps Town's own order rather than failing.
         }
-        pushCards()
-        // A cold memo warms exactly as the Watch home warms it;
-        // each landing re-pushes the shelves.
-        TownLibraryBridge.warm(this) {
-            runOnUiThread { if (!isFinishing && !isDestroyed) pushCards() }
+        val profile=sreebPrefs.currentProfile
+        val feed=sreebPrefs.mediaFeed()
+        val token=++generation
+        if (displayedProfile != profile || displayedFeed != feed) {
+            mediaShelves=emptyMap()
+            displayedFeed=feed
+            wheel.setIptvShelves(linkedMapOf())
+            wheel.setSreebCards(emptyList(),emptyList(),emptyList())
+            wheel.setHeroRows(emptyList())
+            displayedProfile=profile
         }
-        pushHero()
-    }
-
-    private fun pushCards() {
-        val wheel = homeView() ?: return
-        try {
-            val rows = TownLibraryBridge.rows(this)
-            wheel.setSreebCards(
-                rows.cont.map { it.toHomeCard() },
-                rows.upNext.map { it.toHomeCard() },
-                rows.missed.map { it.toHomeCard() }
-            )
-            TownLibraryBridge.kickMatches(this, rows)
-        } catch (e: Exception) {
-            // Shelves stay as they were; the home never fails over rows.
-        }
-    }
-
-    private fun TownLibraryBridge.Card.toHomeCard(): HomeView.SreebCard =
-        HomeView.SreebCard(kind, tmdbId, season, episode, title, line, overview, image, poster, frac)
-
-    /** The hero feed: the IPTV library's recent + top rows, worker thread (store slices). */
-    private fun pushHero() {
-        val appCtx = applicationContext
-        thread(name = "mizan-cinema-hero") {
-            val rows = try {
-                val out = ArrayList<TownIptvBridge.Row>()
-                out.addAll(TownIptvBridge.rowsBlocking(appCtx, "recent-movies", 10))
-                out.addAll(TownIptvBridge.rowsBlocking(appCtx, "recent-series", 10))
-                out.addAll(TownIptvBridge.rowsBlocking(appCtx, "top-movies", 6))
-                out.addAll(TownIptvBridge.rowsBlocking(appCtx, "top-series", 6))
-                out
-            } catch (e: Exception) {
-                emptyList()
+        thread(name="cinema-library") {
+            val shelves=runCatching { IptvShelves.load(applicationContext) }.getOrDefault(emptyMap())
+            val featured=(listOf("trendingmovies","trendingtv","foryou").flatMap { shelves[it].orEmpty() }
+                .map { it.item }.filter { it.kind=="vod" || it.kind=="series" }.distinctBy { it.resumeKey }.take(20)).map {
+                TownIptvBridge.Row(it.kind,it.id.toLong(),it.title,it.icon,0,"",it.meta,"")
             }
+            val recent = listOf("recent-movies","recent-series","live").flatMap { TownIptvBridge.rowsBlocking(applicationContext,it,6) }
+            val hero=(featured+recent).distinctBy { it.kind to it.id }.sortedBy { it.image.isBlank() }.take(24)
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) homeView()?.setHeroRows(rows)
+                if (isFinishing || isDestroyed || generation!=token || profile!=sreebPrefs.currentProfile || feed!=sreebPrefs.mediaFeed()) return@runOnUiThread
+                mediaShelves=shelves
+                fun cards(key:String)=shelves[key].orEmpty().mapIndexed { i,c ->
+                    HomeView.SreebCard(key,i+1L,0,0,c.name,c.detail,"",c.item.icon,c.item.icon,c.progress)
+                }
+                wheel.setSreebCards(cards("continue"),cards("upnext"),cards("missed"))
+                val pages=linkedMapOf<String,List<HomeView.SreebCard>>()
+                val layout=sreebPrefs.layout
+                for(key in com.mizan.launcher.core.RowOrder.normalize(layout.rowOrder)) {
+                    val name=IptvShelves.labels[key] ?: continue
+                    if(layout.isRowVisible(key) && cards(key).isNotEmpty()) pages[name]=cards(key)
+                }
+                wheel.setIptvShelves(pages)
+                wheel.setHeroRows(hero)
+                com.mizan.launcher.data.DiagLog.recordHomeComplete(this)
             }
         }
     }
+    private var displayedFeed: String? = null
+    private var displayedProfile=-1
+    private var generation=0
+    private var mediaShelves: Map<String,List<IptvShelves.Card>> = emptyMap()
 
-    // ------------------------------------------------------------ HomeView.SreebHost
-
-    /** A Sreeb shelf card: play through the library bridge, WITH tracker semantics. */
     override fun onSreebPlay(kind: String, tmdbId: Long, season: Int, episode: Int) {
-        TownLibraryBridge.play(this, kind, tmdbId, season, episode)
+        mediaShelves[kind]?.getOrNull(tmdbId.toInt()-1)?.open(this)
     }
 
     override fun onSreebLibrary() {
         try {
-            startActivity(Intent(this, LibraryActivity::class.java))
+            startActivity(IptvActivity.intent(this,IptvActivity.TAB_FAVORITES))
         } catch (e: Exception) {
             // No dead tile: say so rather than swallowing the tap.
             Toast.makeText(this, "Couldn't open your library", Toast.LENGTH_SHORT).show()
         }
     }
 
+    override fun onSreebBrowse(tab:String) {
+        if(tab=="setup") startActivity(Intent(this,SettingsActivity::class.java).putExtra("category","iptv"))
+        else startActivity(IptvActivity.intent(this,tab))
+    }
     override fun onSreebLive() {
         try {
             startActivity(Intent(this, IptvActivity::class.java))
@@ -266,11 +234,11 @@ class CinemaHomeActivity : com.nareshjagriya.tvtown.MainActivity(),
     // ------------------------------------------------------------ town listener overrides
 
     /** The top bar's gear is Sreeb Settings in the Cinema home (Android's stays one page deeper, inside it). */
-    override fun onSystemSettings() {
+    override fun onSreebSettings() {
         try {
             startActivity(Intent(this, SettingsActivity::class.java))
         } catch (e: Exception) {
-            super.onSystemSettings()
+            Toast.makeText(this, "Couldn’t open Sreeb settings", Toast.LENGTH_SHORT).show()
         }
     }
 }

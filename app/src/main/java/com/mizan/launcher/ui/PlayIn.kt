@@ -9,10 +9,8 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import com.mizan.launcher.core.PlayInLogic
-import com.mizan.launcher.core.WatchMatch
 import com.mizan.launcher.data.IptvClient
 import com.mizan.launcher.data.PlayItem
-import com.mizan.launcher.data.WatchPlay
 import kotlin.concurrent.thread
 
 /**
@@ -114,54 +112,4 @@ object PlayIn {
         show(activity, item.title, url)
     }
 
-    /**
-     * Offer the picker for a matched tracker episode: resolve the
-     * series entry, then the episode id + extension from the
-     * series-info cache (fetching through it when cold — the same
-     * resolution WatchPlay.playEpisode performs, minus the launch).
-     * Any miss fails open with a toast, never a dead end.
-     */
-    fun showForEpisode(
-        activity: Activity,
-        match: WatchMatch.Match,
-        season: Int,
-        episode: Int,
-        title: String
-    ) {
-        WatchPlay.resolveSeries(activity, match) { series ->
-            if (activity.isFinishing || activity.isDestroyed) return@resolveSeries
-            if (series == null) {
-                Toast.makeText(activity, "Couldn't find this title on your IPTV", Toast.LENGTH_LONG)
-                    .show()
-                return@resolveSeries
-            }
-            fun start(info: com.mizan.launcher.core.IptvLogic.SeriesInfo?) {
-                if (activity.isFinishing || activity.isDestroyed) return
-                val ep = info?.let { WatchMatch.resolveEpisode(it, season, episode) }
-                if (ep == null) {
-                    Toast.makeText(
-                        activity, "That episode isn't on your IPTV", Toast.LENGTH_LONG
-                    ).show()
-                    return
-                }
-                showForPlayItem(
-                    activity,
-                    PlayItem(
-                        kind = com.mizan.launcher.core.IptvLogic.KIND_EPISODE,
-                        source = com.mizan.launcher.core.IptvLogic.SRC_XTREAM,
-                        id = ep.id, title = title, meta = ep.title,
-                        ext = ep.ext, catKey = series.catKey, seriesId = series.id
-                    )
-                )
-            }
-            val cached = IptvClient.cachedSeriesInfo(activity, series.id)
-            if (cached != null) {
-                start(cached)
-            } else {
-                Toast.makeText(activity, "Finding the episode on your IPTV…", Toast.LENGTH_SHORT)
-                    .show()
-                IptvClient.fetchSeriesInfoAsync(activity, series.id) { info -> start(info) }
-            }
-        }
-    }
 }

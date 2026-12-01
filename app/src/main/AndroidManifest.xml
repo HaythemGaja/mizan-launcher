@@ -47,17 +47,6 @@
          (non-dangerous) permission; it cannot kill foreground
          processes and disables nothing. -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
-    <!-- v3.7: kept ONLY for the one-time tracker import
-         (data/TrackerClient.runOneTimeImport, flag-gated on
-         first v3.7 launch while the tracker app is still
-         installed). Normal-level permission declared by the
-         tracker; granted at install, no runtime prompt.
-         After the import flag is set, NO code path queries
-         the tracker provider again — the entry is then
-         unused but harmless (and removing it before the
-         import would break the import with a
-         SecurityException). -->
-    <uses-permission android:name="com.haythem.tvtracker.permission.LAUNCHER_READ" />
 
     <uses-feature
         android:name="android.software.leanback"
@@ -70,7 +59,6 @@
     <queries>
         <!-- v3.7: the one-time import's provider + installed
              checks only (see the LAUNCHER_READ note above). -->
-        <package android:name="com.haythem.tvtracker" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
@@ -170,8 +158,6 @@
             android:name=".ui.CinemaHomeActivity"
             android:exported="false"
             android:theme="@style/Theme.TvTown"
-            android:launchMode="singleTask"
-            android:taskAffinity="com.mizan.launcher.cinema"
             android:stateNotNeeded="true"
             android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
@@ -198,22 +184,6 @@
         <!-- v1.4: app Search screen (Search tile / remote Search key). -->
         <activity
             android:name=".ui.SearchActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
-
-        <!-- v2.1: the tracker inside the launcher — My Library grid,
-             in-launcher title details, TMDB search + add. All fed by
-             the tracker's sync bridge; no new permissions. -->
-        <activity
-            android:name=".ui.LibraryActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
-        <activity
-            android:name=".ui.DetailsActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
-        <activity
-            android:name=".ui.TmdbSearchActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 

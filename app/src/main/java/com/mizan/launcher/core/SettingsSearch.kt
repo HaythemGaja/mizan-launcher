@@ -9,16 +9,15 @@ object SettingsSearch {
 
     val entries = listOf(
         Entry("home", "Home & launcher", "default setup accessibility watcher speed memory ram"),
-        Entry("look", "Look & wallpaper", "appearance theme background color colour accent icons shape size columns reddit bing"),
-        Entry("homescreen", "Home screen", "rows apps hidden folders favorites favourites recent most used style clean tv watch"),
+        Entry("look", "Look & wallpaper", "appearance theme home style cinema cinematic compact tv background color colour accent icons shape size columns reddit bing"),
+        Entry("homescreen", "Home screen", "rows apps hidden folders favorites favourites recent most used"),
         Entry("sortsections", "Sort sections", "reorder move hide sections rows order"),
         Entry("statusbar", "Status bar", "clock date time weather quick tiles sticky"),
         Entry("weather", "Weather", "location latitude longitude units temperature celsius fahrenheit forecast"),
         Entry("lockprofiles", "Lock & profiles", "security privacy parental pin pattern password guest family app locks unlock grace"),
         Entry("nowplaying", "Now playing", "music media sessions notification access playback"),
-        Entry("tracker", "Media tracker", "library shows movies tmdb watched progress episodes"),
-        Entry("iptv", "IPTV", "live television playlist m3u xtream epg channels account guide"),
-        Entry("tvtown", "TV Town", "discover movies sports scorecards control center speed up cleanup localsend receive files updates town"),
+        Entry("iptv", "IPTV", "library movies shows episodes playback favorites resume live television playlist m3u xtream epg channels account guide"),
+        Entry("tvtown", "TV Town", "discover movies sports scorecards control centre control center hdmi inputs sound sleep speed up cleanup localsend receive files updates town tvtown"),
         Entry("data", "Data & about", "backup export import restore safe mode diagnostics version errors reset"),
         Entry("phoneremote", "Phone remote", "pair pairing code wifi wi-fi lan network companion control mobile")
     )

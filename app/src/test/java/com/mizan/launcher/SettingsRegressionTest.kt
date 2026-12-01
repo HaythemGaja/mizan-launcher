@@ -13,6 +13,10 @@ class SettingsRegressionTest {
         assertEquals("data", SettingsSearch.find("backup").single().id)
         assertEquals("phoneremote", SettingsSearch.find("pair wifi").single().id)
         assertEquals("look", SettingsSearch.find("wallpaper").single().id)
+        assertEquals("look", SettingsSearch.find("home style").single().id)
+        assertEquals("look", SettingsSearch.find("cinema").single().id)
+        assertEquals("tvtown", SettingsSearch.find("control center").single().id)
+        assertEquals("tvtown", SettingsSearch.find("HDMI").single().id)
     }
     @Test fun emptyAndUnknownQueriesAreUsable() {
         assertEquals(12, SettingsSearch.find(" \t ").size)

@@ -102,7 +102,9 @@ object IptvLocks {
         hasPattern: Boolean
     ): Boolean {
         if (!hasPattern) return false
-        val locked = catKey in storedLocked || adultLocked(catName)
+        val inherited = if (catKey.startsWith("m3u:vod:") || catKey.startsWith("m3u:series:"))
+            "m3u:live:" + catKey.substringAfter(':').substringAfter(':') else catKey
+        val locked = catKey in storedLocked || inherited in storedLocked || adultLocked(catName)
         if (!locked) return false
         return !stampValid(stamps[catKey] ?: 0L, graceMinutes, nowMs, sessionStartMs)
     }

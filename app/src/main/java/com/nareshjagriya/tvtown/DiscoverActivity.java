@@ -126,9 +126,10 @@ public class DiscoverActivity extends Activity {
         }
         // Its Library key (My List / Watched on the title page): unique per store item and
         // in the Entry-valid "jw:" shape, kind in the two letters (iv = VOD, is = series).
-        t.jwId = (series ? "is" : "iv") + r.getId();
+        t.jwId = (series ? "is" : r.getKind().startsWith("live:") ? "il"+r.getKind().substring(5) : "iv") + r.getId();
         t.iptvId = r.getId();
         t.iptvKind = r.getKind();
+        t.iptvCategory = r.getCategory();
         return t;
     }
 
@@ -144,7 +145,7 @@ public class DiscoverActivity extends Activity {
     private static final class Page extends View {
 
         private static final String RESULTS = "results";
-        private static final String[] TYPES = {L10n.t("Movies and series"), L10n.t("Movies"), L10n.t("Series")};
+        private static final String[] TYPES = {L10n.t("All media"), L10n.t("Movies"), L10n.t("Series"), L10n.t("Live TV")};
         private static final int CAP_SEARCH = 0, CAP_TYPE = 1, CAP_LANG = 2, CAPS = 3;
         private static final int RAIL = 0, ROWS = 1, BAR = 2;   // where the focus is
         // Layout, in design pixels: the list on the left, the rows from ROWS_X to the screen's edge.
@@ -163,6 +164,7 @@ public class DiscoverActivity extends Activity {
         private final List<Entry> kinds = new ArrayList<>();
         private int focus = RAIL, focusBeforeBar = RAIL;
         private int kindSel, cap, type, lang;
+        private String[] groups = {"All categories"};
         private float railFrom, railTo;
         private long railAt;
         private int menu = -1, menuSel, menuTop;   // a drop-down under Movies / Series or the language
@@ -201,11 +203,16 @@ public class DiscoverActivity extends Activity {
         // ---- the kinds and their rows ------------------------------------------------------------------
 
         private void buildKinds() {
+            List<String> options = new ArrayList<>();
+            options.add(L10n.t("All categories"));
+            options.addAll(TownIptvBridge.groups(getContext()));
+            groups = options.toArray(new String[0]);
+            if (lang >= groups.length) lang = 0;
             kinds.clear();
             shownKind = -1;
             shown = null;
             if (query != null) kinds.add(new Entry(RESULTS, "“" + query + "”", false));
-            for (DiscoverKinds.Kind kd : DiscoverKinds.ALL) kinds.add(new Entry(kd.id, kd.name, kd.genre));
+            for (DiscoverKinds.Kind kd : DiscoverKinds.ALL) kinds.add(new Entry(kd.id, kd.id.equals(DiscoverKinds.COMING_UP) ? L10n.t("Programme guide") : kd.name, kd.genre));
             kindSel = Math.max(0, Math.min(kindSel, kinds.size() - 1));
             invalidate();
         }
@@ -241,13 +248,12 @@ public class DiscoverActivity extends Activity {
             if (e.built) return;
             e.built = true;
             Context ctx = getContext();
-            String code = Tmdb.languages()[lang][1];
+
             if (e.id.equals(RESULTS)) {
                 final String q = query;
                 // tvtown-merge Phase 1: with an IPTV library on the box, search searches the
                 // library (Sreeb's store, via TownIptvBridge) and groups Movies / Series —
                 // never the streaming apps a title was found on.
-                if (TownIptvBridge.hasData(ctx)) {
                     net.execute(() -> {
                         List<Shelf> rows = new ArrayList<>();
                         for (TownIptvBridge.Shelf s : TownIptvBridge.searchShelvesBlocking(ctx, q, 40)) {
@@ -265,135 +271,16 @@ public class DiscoverActivity extends Activity {
                             loaded();
                         });
                     });
-                    return;
-                }
-                net.execute(() -> {
-                    List<Tmdb.Title> got = new ArrayList<>();
-                    try {
-                        for (Tmdb.Title t : Catalog.search(ctx, q, 1).titles) if (typeOk(t)) got.add(t);
-                    } catch (Exception ex) {
-                        android.util.Log.w("TVTown", "search: " + ex);
-                    }
-                    post(() -> {
-                        Map<String, Shelf> by = new LinkedHashMap<>();
-                        for (Tmdb.Title t : got) {
-                            String app = t.service != null ? t.service.name : L10n.t("Elsewhere");
-                            Shelf sh = by.get(app);
-                            if (sh == null) by.put(app, sh = new Shelf(app, null));
-                            sh.items.add(t);
-                        }
-                        e.rows.clear();
-                        e.rows.addAll(by.values());
-                        e.searched = true;
-                        loaded();
-                    });
-                });
                 return;
             }
-            DiscoverKinds.Kind kind = DiscoverKinds.find(e.id);
-            Tmdb.Category cat = kind != null ? DiscoverKinds.category(kind) : null;
-            if (e.id.equals(DiscoverKinds.COMING_UP)) {   // the TV calendar: your shows' next episodes, then new series
-                e.rows.add(new Shelf(L10n.t("Your shows · this week"), () -> ComingUp.yours(ctx, true)));
-                e.rows.add(new Shelf(L10n.t("Your shows · later"), () -> ComingUp.yours(ctx, false)));
-                e.rows.add(new Shelf(L10n.t("New episodes on your apps"), () -> ComingUp.onYourApps(ctx)));
-                e.rows.add(new Shelf(L10n.t("Films coming to streaming"), () -> ComingUp.filmsSoon(ctx)));
-                return;
-            }
-            // tvtown-merge Phase 1: with an IPTV library on the box, every other kind's rows
-            // come from the library too (TownIptvBridge over Sreeb's store) — shelves of
-            // library content, never one row per streaming app, and no TMDB "because you
-            // watched" rows. COMING_UP above keeps its own calendar loaders. Without a
-            // library, the TMDB rows below stay exactly as they were.
-            if (TownIptvBridge.hasData(ctx)) {
-                buildIptv(e);
-                return;
-            }
-            if (e.id.equals(DiscoverKinds.NEW)) becauseYouWatched(e);
-            for (Services.Service s : Services.installedOrPopular(ctx)) {
-                Loader l;
-                if (e.id.equals(DiscoverKinds.NEW)) {
-                    List<Services.Service> one = Collections.singletonList(s);
-                    l = () -> {
-                        List<Tmdb.Title> out = new ArrayList<>();
-                        for (Tmdb.Title t : Catalog.newOn(ctx, one, 30)) if (typeOk(t) && hasPicture(t)) out.add(t);
-                        return out;
-                    };
-                } else l = () -> discover(cat, s, code);
-                e.rows.add(new Shelf(s.name, l));
-            }
-        }
-
-        /**
-         * The first rows where Discover opens, steered by your ratings: up to two rows of titles like the ones you rated
-         * highest (8 or more), else like the last one you marked Watched. Anything TMDB suggests for a title you rated 4
-         * or lower stays out, and so does what you've already seen. No watched titles, or no TMDB: no row.
-         */
-        private void becauseYouWatched(Entry e) {
-            Context ctx = getContext();
-            if (!Catalog.tmdb()) return;
-            List<Library.Entry> seen = new ArrayList<>();
-            for (Library.Entry x : Library.all(ctx)) if (x.status == Library.WATCHED && x.tmdbId > 0) seen.add(x);
-            if (seen.isEmpty()) return;
-            Collections.sort(seen, (a, b) -> Long.compare(b.time, a.time));
-            List<Library.Entry> recent = seen.subList(0, Math.min(30, seen.size()));
-            List<Library.Entry> loved = new ArrayList<>(), disliked = new ArrayList<>();
-            for (Library.Entry x : recent) {
-                if (x.rating >= 8) loved.add(x);
-                else if (x.rating > 0 && x.rating <= 4 && disliked.size() < 3) disliked.add(x);
-            }
-            Collections.sort(loved, (a, b) -> b.rating != a.rating ? b.rating - a.rating : Long.compare(b.time, a.time));
-            List<Library.Entry> seeds = new ArrayList<>(loved.subList(0, Math.min(2, loved.size())));
-            if (seeds.isEmpty()) seeds.add(recent.get(0));
-            final java.util.Set<String> watched = Library.watched(ctx);
-            for (Library.Entry src : seeds) {
-                String head = src.rating >= 8 ? L10n.t("Because you loved ") + src.title : L10n.t("Because you watched ") + src.title;
-                e.rows.add(new Shelf(head, () -> {
-                    java.util.Set<String> away = new java.util.HashSet<>();   // like what you rated low
-                    for (Library.Entry d : disliked) {
-                        try {
-                            for (Tmdb.Title t : Tmdb.recommendations(ctx, "tv".equals(d.type) ? "tv" : "movie", d.tmdbId)) away.add(Library.keyOf(t));
-                        } catch (Exception ignored) {
-                            // that one: nothing left out
-                        }
-                    }
-                    List<Tmdb.Title> out = new ArrayList<>();
-                    for (Tmdb.Title t : Tmdb.recommendations(ctx, "tv".equals(src.type) ? "tv" : "movie", src.tmdbId)) {
-                        String key = Library.keyOf(t);
-                        if (out.size() < 20 && typeOk(t) && hasPicture(t) && !watched.contains(key) && !away.contains(key)) out.add(t);
-                    }
-                    return out;
-                }));
-            }
+            buildIptv(e);
         }
 
         private boolean typeOk(Tmdb.Title t) {
-            return type == 0 || (type == 1) != t.isSeries();
+            boolean live = t.iptvKind != null && t.iptvKind.startsWith("live:");
+            return (lang == 0 || groups[lang].equals(t.iptvCategory)) &&
+                    (type == 0 || type == 3 && live || type == 2 && t.isSeries() || type == 1 && !t.isSeries() && !live);
         }
-
-        private static boolean hasPicture(Tmdb.Title t) {
-            return t.backdropCard() != null || t.poster() != null;
-        }
-
-        /** A category on one app, films and series in turn. A kind with its own language (Anime, K-Drama) keeps it. */
-        private List<Tmdb.Title> discover(@Nullable Tmdb.Category c, Services.Service s, String code) throws Exception {
-            List<Tmdb.Title> out = new ArrayList<>();
-            if (c == null) return out;
-            String lc = c.language != null ? "" : code;
-            List<List<Tmdb.Title>> lists = new ArrayList<>();
-            for (String kind : type == 0 ? new String[]{"movie", "tv"} : new String[]{type == 1 ? "movie" : "tv"}) {
-                Tmdb.Page p = Catalog.discover(getContext(), c, s, kind, 1, lc);
-                if (p != null) lists.add(p.titles);
-            }
-            java.util.Set<String> seen = new java.util.HashSet<>();
-            for (int i = 0; out.size() < 24 && i < 24; i++) {
-                for (List<Tmdb.Title> l : lists) {
-                    if (i < l.size() && hasPicture(l.get(i)) && seen.add(l.get(i).key())) out.add(l.get(i));
-                }
-            }
-            return out;
-        }
-
-        // ---- tvtown-merge Phase 1: the IPTV library's rows -------------------------------------------
 
         /**
          * This kind's rows from the IPTV library: for the "for you" kinds, library shelves
@@ -402,12 +289,17 @@ public class DiscoverActivity extends Activity {
          */
         private void buildIptv(Entry e) {
             Context ctx = getContext();
-            if (e.genre) {
-                List<String> names = TownIptvBridge.genreShelfNames(ctx, e.name);
+            if (e.id.equals(DiscoverKinds.COMING_UP)) {
+                e.rows.add(new Shelf(L10n.t("Live TV"), () -> bridgeTitles(ctx, "live")));
+                return;
+            }
+            if (e.genre || lang > 0) {
+                final String category = lang > 0 ? groups[lang] : e.name;
+                List<String> names = TownIptvBridge.genreShelfNames(ctx, category);
                 for (String name : names) {
                     e.rows.add(new Shelf(name, () -> {
                         List<Tmdb.Title> out = new ArrayList<>();
-                        for (TownIptvBridge.Shelf s : TownIptvBridge.genreShelvesBlocking(ctx, e.name, 24)) {
+                        for (TownIptvBridge.Shelf s : TownIptvBridge.genreShelvesBlocking(ctx, category, 24)) {
                             if (!s.getName().equals(name)) continue;
                             for (TownIptvBridge.Row r : s.getRows()) {
                                 Tmdb.Title t = toTitle(r);
@@ -417,10 +309,17 @@ public class DiscoverActivity extends Activity {
                         return out;
                     }));
                 }
-                if (!e.rows.isEmpty()) return;
+                return;
             }
+            if (e.id.equals(DiscoverKinds.TRENDING)) {
+                e.rows.add(new Shelf(L10n.t("Trending movies"), () -> bridgeTitles(ctx, "trending-movies")));
+                e.rows.add(new Shelf(L10n.t("Trending TV shows"), () -> bridgeTitles(ctx, "trending-series")));
+                return;
+            }
+            if (e.id.equals(DiscoverKinds.NEW)) e.rows.add(new Shelf(L10n.t("For You"), () -> bridgeTitles(ctx, "for-you")));
             e.rows.add(new Shelf(L10n.t("Movies in your library"), () -> bridgeTitles(ctx, "recent-movies")));
             e.rows.add(new Shelf(L10n.t("Series in your library"), () -> bridgeTitles(ctx, "recent-series")));
+            e.rows.add(new Shelf(L10n.t("Live TV"), () -> bridgeTitles(ctx, "live")));
             e.rows.add(new Shelf(L10n.t("Top rated movies"), () -> bridgeTitles(ctx, "top-movies")));
             e.rows.add(new Shelf(L10n.t("Top rated series"), () -> bridgeTitles(ctx, "top-series")));
         }
@@ -429,7 +328,7 @@ public class DiscoverActivity extends Activity {
             List<Tmdb.Title> out = new ArrayList<>();
             for (TownIptvBridge.Row r : TownIptvBridge.rowsBlocking(ctx, which, 24)) {
                 Tmdb.Title t = toTitle(r);
-                if (typeOk(t) && hasPicture(t)) out.add(t);
+                if (typeOk(t)) out.add(t);
             }
             return out;
         }
@@ -646,8 +545,8 @@ public class DiscoverActivity extends Activity {
             }
             if (!hasCovers(e) && !stillLoading(e)) {
                 boolean narrowed = type != 0 || lang != 0;
-                c.drawText(e.id.equals(RESULTS) ? L10n.t("Nothing found") : L10n.t("Nothing here on your apps"), ROWS_X * k, (TOP + 40) * k, rowHead);
-                c.drawText(narrowed ? "Try Movies and series, or All languages" : e.id.equals(RESULTS) ? "Try other words" : "Try another kind on the left",
+                c.drawText(e.id.equals(RESULTS) ? L10n.t("Nothing found") : L10n.t("No IPTV titles in this selection"), ROWS_X * k, (TOP + 40) * k, rowHead);
+                c.drawText(narrowed ? "Try All media or All categories" : e.id.equals(RESULTS) ? "Try other words" : "Try another kind on the left",
                         ROWS_X * k, (TOP + 84) * k, meta);
                 c.restore();
                 return;
@@ -704,7 +603,7 @@ public class DiscoverActivity extends Activity {
             switch (i) {
                 case CAP_SEARCH: return query != null ? query : L10n.t("Search");
                 case CAP_TYPE: return TYPES[type] + "  ▾";
-                default: return (lang == 0 ? L10n.t("All languages") : Tmdb.languages()[lang][0]) + "  ▾";
+                default: return groups[lang] + "  ▾";
             }
         }
 
@@ -736,10 +635,7 @@ public class DiscoverActivity extends Activity {
 
         private String[] menuItems() {
             if (menu == CAP_TYPE) return TYPES;
-            String[][] l = Tmdb.languages();
-            String[] out = new String[l.length];
-            for (int i = 0; i < l.length; i++) out[i] = i == 0 ? L10n.t("All languages") : l[i][0];
-            return out;
+            return groups;
         }
 
         /** Movies / Series or the language: a list dropping from its button, the current one ticked. */
@@ -824,6 +720,8 @@ public class DiscoverActivity extends Activity {
                 else toBar();
             } else if (down) {
                 if (kindSel < kinds.size() - 1) kindSel++;
+            } else if (ok && kinds.get(kindSel).id.equals(DiscoverKinds.COMING_UP)) {
+                act.startActivity(new android.content.Intent(act,com.mizan.launcher.ui.IptvGuideActivity.class));
             } else if (right || ok) enterRows();
         }
 

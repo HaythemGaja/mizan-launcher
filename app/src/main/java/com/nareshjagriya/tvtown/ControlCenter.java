@@ -150,7 +150,7 @@ final class ControlCenter extends View {
                     act.inputs();
                     return true;
                 case T_MEMORY:
-                    ctx.startActivity(new android.content.Intent(ctx, CleanupActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                    ctx.startActivity(new android.content.Intent(ctx, CleanupActivity.class));
                     return true;
                 case T_SPEED:
                     if (testing) return false;
@@ -233,7 +233,7 @@ final class ControlCenter extends View {
         }
     };
 
-    static void open(Activity a, Runnable closed, Actions actions) {
+    static ControlCenter open(Activity a, Runnable closed, Actions actions) {
         if (current != null) current.close();
         ControlCenter v = new ControlCenter(a, closed, actions);
         Frost.capture(a, () -> {
@@ -248,6 +248,7 @@ final class ControlCenter extends View {
         v.post(() -> {
             if (current == v) v.requestFocus();
         });
+        return v;
     }
 
     static void closeIfOpen() {
@@ -276,8 +277,9 @@ final class ControlCenter extends View {
         if (has && current == this) requestFocus();
     }
 
-    private void close() {
-        if (current == this) current = null;
+    void close() {
+        if (current != this) return;
+        current = null;
         main.removeCallbacksAndMessages(null);
         if (getParent() instanceof ViewGroup) ((ViewGroup) getParent()).removeView(this);
         closed.run();
@@ -315,7 +317,8 @@ final class ControlCenter extends View {
             if (okDown) {   // not the OK that opened this card, being let go
                 okDown = false;
                 int t = sel;
-                if (t == T_HOME || t == T_SOUND || t == T_INPUTS || t == T_MEMORY || t == T_SPORTS) {
+                if (!(getContext() instanceof TownControlCenterActivity) &&
+                        (t == T_HOME || t == T_SOUND || t == T_INPUTS || t == T_MEMORY || t == T_SPORTS)) {
                     // these open something else: the card goes first, unless Home screen only asks for a second OK
                     boolean asks = t == T_HOME && HomeKeyService.enabled(getContext()) && System.currentTimeMillis() - tiles.homeAsk >= 4000;
                     if (!asks) close();
