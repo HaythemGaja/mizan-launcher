@@ -42,6 +42,16 @@ final class TvKeyboard extends View {
 
     static final int FILM = 0, SERIES = 1, SONG = 2, SINGER = 3, ALBUM = 4, FOLDER = 5, APP = 6, STREAM = 7, YOUTUBE = 8;
 
+    // tvtown-merge Phase 2: a hit that IS an item of Sreeb's IPTV library (found through
+    // TownIptvBridge, the only town→IPTV door). Its `online` title carries the store id, and
+    // picking it plays through the bridge — never a streaming-app deep link.
+    static final int IPTV = 11;
+
+    // tvtown-merge Phase 2: the search page's app-launch gate lives in Sreeb's TownGate
+    // holder (data/TownGate.kt) — this class is package-private, so the Cinema host cannot
+    // be handed to an instance; it registers itself in the holder while it is in front.
+    // Null there = no gate, upstream behaviour.
+
     /** One suggestion. */
     static final class Hit {
         final int kind;
@@ -139,6 +149,7 @@ final class TvKeyboard extends View {
     private final android.graphics.Rect from = new android.graphics.Rect();
     private final java.util.Map<String, Bitmap> icons = new java.util.HashMap<>(), appPics = new java.util.HashMap<>();
     private List<Hit> videos = new ArrayList<>();
+    private List<Hit> iptvHits = new ArrayList<>();   // tvtown-merge Phase 2: the IPTV library's own section
     private int accentBefore;
     @Nullable
     private Bitmap frostBefore;
@@ -260,6 +271,8 @@ final class TvKeyboard extends View {
             case FILM:
             case STREAM:
                 return "film";
+            case IPTV:   // tvtown-merge Phase 2
+                return h.online != null && "tv".equals(h.online.type) ? "tv" : "film";
             case SERIES:
                 return "tv";
             case APP:
@@ -593,6 +606,32 @@ final class TvKeyboard extends View {
                 merge();
             });
             if (!page) return;
+            // tvtown-merge Phase 2: the IPTV library's own results, through the bridge — the
+            // store's name search, as titles that carry their store id for a bridge play.
+            try {
+                List<Hit> lib = new ArrayList<>();
+                for (com.mizan.launcher.data.TownIptvBridge.Shelf s :
+                        com.mizan.launcher.data.TownIptvBridge.searchShelvesBlocking(ctx, typed, 6)) {
+                    for (com.mizan.launcher.data.TownIptvBridge.Row r : s.getRows()) {
+                        if (lib.size() >= 6) break;
+                        Tmdb.Title t = DiscoverActivity.toTitle(r);
+                        Hit h = new Hit(IPTV, t.title, L10n.t("Your IPTV library") + " · " +
+                                ("tv".equals(t.type) ? L10n.t("Series") : L10n.t("Movie")) +
+                                (t.year > 0 ? " · " + t.year : ""));
+                        h.online = t;
+                        h.picture = t.poster();
+                        h.backdrop = t.backdrop() != null ? t.backdrop() : t.poster();
+                        lib.add(h);
+                    }
+                }
+                main.post(() -> {
+                    if (gen != generation) return;
+                    iptvHits = lib;
+                    merge();
+                });
+            } catch (RuntimeException e) {
+                android.util.Log.d("TVTown", "keyboard iptv: " + e.getMessage());
+            }
             List<Hit> clips = new ArrayList<>();
             try {
                 for (Songs.Pick p : Songs.searchVideos(typed, 8)) {
@@ -622,6 +661,12 @@ final class TvKeyboard extends View {
         List<Hit> all = new ArrayList<>(local.subList(0, head));
         Set<String> have = new HashSet<>();
         for (Hit h : local) if (h.kind == FILM || h.kind == SERIES) have.add(h.plain);
+        // tvtown-merge Phase 2: the IPTV library's results as their own block, ahead of the
+        // TMDB streaming titles — and a library title suppresses its TMDB twin below.
+        for (Hit h : iptvHits) {
+            all.add(h);
+            have.add(h.plain);
+        }
         for (Hit h : online) if (!have.contains(h.plain)) all.add(h);
         all.addAll(local.subList(head, local.size()));
         all.addAll(videos);
@@ -644,7 +689,9 @@ final class TvKeyboard extends View {
     }
 
     // ---- where to look: All, Your drive, Streaming, Music, Apps (the full search page) ----
-    private static final String[] WHERE = {L10n.t("All"), L10n.t("Your drive"), L10n.t("Streaming"), L10n.t("Music"), L10n.t("Apps")};
+    // tvtown-merge Phase 2: one more place — the IPTV library (place 5), the search page's own
+    // section for the bridge results.
+    private static final String[] WHERE = {L10n.t("All"), L10n.t("Your drive"), L10n.t("Streaming"), L10n.t("Music"), L10n.t("Apps"), L10n.t("IPTV library")};
     private int where;               // the place chosen
     private boolean inWhere;         // the remote is on the places' row
     private List<Hit> allHits = new ArrayList<>();
@@ -654,6 +701,7 @@ final class TvKeyboard extends View {
             case FILM: case SERIES: case FOLDER: return 1;
             case STREAM: case YOUTUBE: return 2;
             case SONG: case SINGER: case ALBUM: return 3;
+            case IPTV: return 5;   // tvtown-merge Phase 2
             default: return 4;   // apps, and Search in an app
         }
     }
@@ -972,20 +1020,47 @@ final class TvKeyboard extends View {
                 return;
             }
             remember(text.toString());
-            try {
-                if (h.kind == STREAM && h.online != null) TitleActivity.open(a, h.online);
-                else if (h.kind == YOUTUBE) a.startActivity(DeepLinks.youtube(a, h.key));
-                else if (h.kind == IN_APP) {
-                    if (!searchApp(a, h.key, text.toString().trim())) route(a, new Hit(APP, h.title, ""), h.key);
-                }
-                else route(a, h);
-            } catch (android.content.ActivityNotFoundException | SecurityException e) {
-                android.widget.Toast.makeText(a, R.string.not_available, android.widget.Toast.LENGTH_SHORT).show();
+            // tvtown-merge Phase 2: an IPTV library hit plays through the bridge — the title
+            // carries its store id, so no matching is involved; a vanished item says so.
+            if (h.kind == IPTV && h.online != null) {
+                com.mizan.launcher.data.TownIptvBridge.playAsync(a, h.online.iptvKind, h.online.iptvId,
+                        () -> android.widget.Toast.makeText(a, L10n.t("That title is no longer in your IPTV library"), android.widget.Toast.LENGTH_SHORT).show());
+                return;
             }
+            // tvtown-merge Phase 2: app launches out of search pass the host's gate (Sreeb's
+            // app lock) when one is set; the pick proceeds only when the gate passes it.
+            com.mizan.launcher.data.TownLaunchGate g = com.mizan.launcher.data.TownGate.searchGate;
+            if (g != null && (h.kind == APP || h.kind == IN_APP) && h.key != null) {
+                g.check(h.key, h.title, () -> pickPage(a, h));
+                return;
+            }
+            pickPage(a, h);
             return;
         }
         close();
+        // tvtown-merge Phase 2: the gate covers the small keyboard's app picks too.
+        com.mizan.launcher.data.TownLaunchGate g = com.mizan.launcher.data.TownGate.searchGate;
+        if (g != null && h.kind == APP && h.key != null) {
+            g.check(h.key, h.title, () -> {
+                if (!listener.onPick(h)) route((Activity) getContext(), h);
+            });
+            return;
+        }
         if (!listener.onPick(h)) route((Activity) getContext(), h);
+    }
+
+    /** tvtown-merge Phase 2: the search page's own pick routing, unchanged from upstream. */
+    private void pickPage(Activity a, Hit h) {
+        try {
+            if (h.kind == STREAM && h.online != null) TitleActivity.open(a, h.online);
+            else if (h.kind == YOUTUBE) a.startActivity(DeepLinks.youtube(a, h.key));
+            else if (h.kind == IN_APP) {
+                if (!searchApp(a, h.key, text.toString().trim())) route(a, new Hit(APP, h.title, ""), h.key);
+            }
+            else route(a, h);
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            android.widget.Toast.makeText(a, R.string.not_available, android.widget.Toast.LENGTH_SHORT).show();
+        }
     }
 
     /** Takes the chosen thing to its own section. */
