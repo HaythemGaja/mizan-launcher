@@ -439,14 +439,19 @@ data class LayoutData(
  */
 object LayoutCodec {
 
+    // \r is escaped too: decode splits on lines(), which breaks on
+    // \r as well as \n — a raw \r in a folder name would silently
+    // split the line and lose the folder on the next load.
     private fun esc(s: String): String = s
         .replace("%", "%25")
         .replace("|", "%7C")
         .replace(",", "%2C")
         .replace("\n", "%0A")
+        .replace("\r", "%0D")
 
     private fun unesc(s: String): String = s
         .replace("%0A", "\n")
+        .replace("%0D", "\r")
         .replace("%2C", ",")
         .replace("%7C", "|")
         .replace("%25", "%")

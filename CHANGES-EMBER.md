@@ -260,3 +260,265 @@ from the changed files beyond the pre-existing ones.
   was available or permitted.
 - Nothing was committed or pushed; there is no git checkout
   in this tree to commit to. All changes are plain files.
+
+---
+
+# Second fresh-eyes pass (appended)
+
+Same rules as the first pass: smallest correct fixes, no
+redesign, no new features, no row-order/visibility changes,
+no commit/push, no emulator, no keystore added. The first
+pass's fixes were read and not redone; everything below is
+new. One first-pass fix (item 1, picker labels) turned out
+to have a residual hole, closed as fix S1 below.
+
+## Fixes applied (second pass)
+
+### S1. Picker labels could still collide for names ending "(Profile N)"
+
+- Where: `ui/SettingsActivity.kt` (`profilePickerLabels`),
+  now delegating to new pure `core/ProfileNames.pickerLabels`.
+- Mechanism: the first-pass helper suffixed duplicate names
+  with `(Profile N)` once. A third profile literally named
+  to match a generated suffix still collided: profiles
+  "Kids", "Kids", "Kids (Profile 1)" produced two labels
+  reading "Kids (Profile 1)", and `indexOf` mapped the tap
+  back to the first — wrong profile switched/deleted/
+  reset/Guest-flagged. Same shape with a profile named
+  "None (Profile 1)" beside one named "None".
+- Fix: the suffix loop now runs until the label is unused
+  (appending `(Profile N)` again), so labels are unique for
+  any name set. Extracted to `ProfileNames.pickerLabels`
+  so the rule is JVM-testable; SettingsActivity delegates.
+- Test: `pickerLabelsStayUniqueForCraftedNames`.
+
+### S2. Home Movies/Series cards hardcoded the Xtream source and dropped direct URLs
+
+- Where: `core/IptvLogic.kt`, `homeRows` and
+  `homeRowsSliced` (Movies and Series card construction).
+- Mechanism: both built cards with `SRC_XTREAM` and an
+  empty direct URL regardless of the item. M3U movies and
+  series (which carry `source = "m3u"` and a direct URL,
+  see `core/PlaylistEntry`) handed to these compositions
+  produced cards that would route playback to an Xtream
+  URL built from a playlist-derived id — wrong source,
+  unplayable. Favorites/Continue/Live cards already took
+  the item's own source; Movies/Series were the odd ones.
+  (Production's home currently slices directly in
+  MainActivity and passes the item fields correctly, so
+  this is a latent defect in the shared composition API
+  the sim and future callers use — fixed at the API.)
+- Fix: cards now carry `v.source`/`v.directUrl` and
+  `s.source`/`s.directUrl`. The sim's frozen legacy copy
+  (`sim/legacy/IptvLogic.kt`) was left as-is: its models
+  predate the source/directUrl fields entirely (verified:
+  mirroring the fix there does not compile), and it is a
+  historical fixture, not production code.
+- Test: `homeCardsKeepItemSourceAndDirectUrl` (both
+  compositions, Movies and Series).
+
+### S3. Streaming JSON accepted raw control characters its twin parser rejects
+
+- Where: `core/IptvStream.kt`, `readString`.
+- Mechanism: the class doc promises value semantics
+  identical to `core/JsonMini`, and the ingest relies on
+  the two paths never disagreeing. JsonMini rejects raw
+  characters below U+0020 inside strings; the streaming
+  reader appended them verbatim, so a panel document with
+  a literal newline in a title ingested through the
+  streaming path but failed the whole-document path.
+- Fix: `readString` throws on `ch < 0x20`, like JsonMini.
+  Escaped controls (`\n` etc.) are unaffected.
+- Test: `streamingStringsRejectRawControlCharacters`
+  (raw newline rejected; escaped `\n` still decodes).
+
+### S4. Session-mode unlock stamps accepted future dates
+
+- Where: `core/IptvLocks.kt`, `stampValid` (the
+  "Every time" / grace-0 branch).
+- Mechanism: the first pass closed the grace branch
+  (future stamp → negative difference → forever valid).
+  The session branch had the same hole in another shape:
+  `stampMs >= sessionStartMs` alone validates. Unlock a
+  category, move the device clock backwards, restart the
+  app — the new session's start predates the old stamp,
+  so the stamp validates in a session it was never
+  minted in, with no pattern entry.
+- Fix: session branch also requires `stampMs <= nowMs`
+  (the same future-stamp rule `core/UnlockGrace` states).
+  Legitimate in-session stamps are always ≤ now, so
+  normal unlocks are unaffected.
+- Test: `sessionStampRejectsFutureStamps`.
+
+### S5. Scheme-only server input became the configured host "http://http:"
+
+- Where: `core/IptvLogic.kt`, `normalizeServer`.
+- Mechanism: `trimEnd('/')` turned the input `"http://"`
+  into `"http:"`; the scheme check then failed and the
+  code prepended `"http://"`, yielding `"http://http:"` —
+  a non-blank "server" that `Account.isConfigured`
+  accepts, so the account read as configured against a
+  garbage host and failed later with a network error
+  instead of "not configured".
+- Fix: trailing slashes are stripped without eating the
+  `"://"` separator, and a bare scheme (`http:`, `https:`,
+  `http://`, `https://`, `http:///`…) normalizes to `""`
+  (not configured). Ordinary inputs keep their exact
+  established shapes (the sim's normalization checks pass
+  unchanged).
+- Test: `normalizeServerRejectsSchemeOnlyInput`. The
+  identical fix was mirrored into `sim/legacy/IptvLogic.kt`
+  so the historical sim keeps testing the same rule.
+
+### S6. Layout and Reddit-cache codecs lost values containing carriage returns
+
+- Where: `core/LayoutStore.kt` (`LayoutCodec.esc/unesc`),
+  `core/Reddit.kt` (`RedditCacheCodec.esc/unesc`).
+- Mechanism: both escaped `%`, `|`, `,` and `\n` but not
+  `\r`, while decode splits with `lines()` — which breaks
+  on `\r` too. A folder name or post title containing a
+  carriage return (reachable via backup import or API
+  text) encoded raw, then decoded as two mangled lines:
+  the folder/entry silently dropped on next load. This
+  broke the codecs' own round-trip-exact contract
+  (`core/IptvLogic.esc` already escapes `\r` as `%0D`).
+- Fix: both now escape `\r` as `%0D` (decoded before
+  `%25`, so a literal `%0D` in the source text still
+  round-trips as text).
+- Tests: `layoutCodecRoundTripsCarriageReturns`,
+  `redditCacheRoundTripsCarriageReturns` (including the
+  literal-`%0D` case).
+
+### S7. Reddit RSS unescape missed hexadecimal character references
+
+- Where: `core/Reddit.kt`, `RedditRss.xmlUnescape`.
+- Mechanism: decimal references (`&#128512;`) decoded,
+  but hexadecimal ones (`&#x1F600;`) were left literal —
+  unlike `core/IptvEpg.xmlUnescape`, which handles both.
+  A feed emitting hex references showed raw `&#x…;` text
+  in post titles and thumbnail URLs.
+- Fix: hex branch added with the same semantics (valid
+  scalar → character; out-of-range/surrogate → replacement
+  character, this parser's existing fallback).
+- Test: `redditRssDecodesHexReferences`.
+
+### S8. Weather widget truncated where the forecast screen rounds
+
+- Where: `data/Weather.kt`, `fetch` (widget text).
+- Mechanism: the widget built its temperature with
+  `temp.toInt()` (truncation toward zero) while
+  `ForecastLogic.tempText` rounds with `Math.round` — the
+  same fetch read 1° apart on the two surfaces (72.9° →
+  "72°F" widget vs "73°F" forecast; negatives drift the
+  other way).
+- Fix: widget text uses `Math.round(temp).toInt()`, the
+  forecast screen's rule.
+- Test: none — the line lives in the network fetch (data
+  layer, org.json), outside the JVM harness. Verified by
+  compilation and lint only.
+
+## Tests added (second pass)
+
+All in `LauncherRegressionTest.kt` (8 new tests, 23 → 31
+in that class; suite total 29 → 37):
+
+- `pickerLabelsStayUniqueForCraftedNames` (S1)
+- `homeCardsKeepItemSourceAndDirectUrl` (S2)
+- `streamingStringsRejectRawControlCharacters` (S3)
+- `sessionStampRejectsFutureStamps` (S4)
+- `normalizeServerRejectsSchemeOnlyInput` (S5)
+- `layoutCodecRoundTripsCarriageReturns` (S6)
+- `redditCacheRoundTripsCarriageReturns` (S6)
+- `redditRssDecodesHexReferences` (S7)
+
+S8 has no JVM-level harness (network/data layer), as does
+the SettingsActivity delegation half of S1 (the label rule
+itself is pinned through `ProfileNames`).
+
+## Exact test and build results (second pass, this machine)
+
+Baseline before these fixes, then after:
+
+- `./gradlew --no-daemon :app:testDebugUnitTest`
+  Before: **29 tests** (23 + 6), 0 failures.
+  After: **37 tests** (31 + 6), 0 failures, 0 errors,
+  0 skipped.
+- `cd phone-remote && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`
+  After: BUILD SUCCESSFUL. RemoteRegressionTest **5 tests**,
+  0 failures. Lint **0 errors**, 29 warnings. (Phone code
+  unchanged this pass.)
+- `./gradlew --no-daemon :app:lintDebug`
+  After: BUILD SUCCESSFUL, **0 errors**, 255 warnings
+  (identical warning count to the first pass).
+- `./gradlew --no-daemon :app:assembleDebug`
+  After: BUILD SUCCESSFUL, debug APK written (6,505,555
+  bytes), default debug signing; no keystore in the tree.
+- `python3 verification/run.py`
+  After: 88 Android Java sources parsed, **105 focus and
+  playlist assertions passed**, SQLite checks, manifest/
+  resource checks and FFmpeg fixture decodes passed.
+- Historical sim (`sim/run_sim.sh`): no `kotlinc` is on
+  PATH here, so the suite was compiled and run manually
+  with the Kotlin 1.9.24 embeddable compiler from the
+  Gradle cache (same file list as `run_sim.sh`, run from
+  the repo root, `TEST_LOG.md` restored byte-identical
+  afterwards): **1122 passed, 150 failed, 1272 total**.
+  Every failure is a stale source-text or version pin
+  from the sim's v3.24 era (e.g. it expects version
+  3.24/code 50; the tree is 4.0/51) — all checks touching
+  this pass's files pass (`iptv: bare host gains http://…`,
+  `reddit: cache round-trip`, the `streamArray` checks).
+  See Found-not-fixed.
+
+## Found, not fixed (second pass)
+
+- **The historical sim is stale against this tree**:
+  150 of its 1272 checks fail, each pinning literal
+  source text (`contains("…")` on activity sources) or
+  the old version numbers, in code restructured since
+  the sim was frozen at v3.24. Mechanism: the production
+  code moved on (renamed helpers, re-wired home builders,
+  version 4.0/51) and the pins were never updated.
+  Updating ~150 pins is a sim rewrite, not a smallest
+  change; the behavior checks that still bind pass. The
+  first pass did not run the sim and did not report this.
+- **First-pass findings still stand, not redone**:
+  M3U live ids still use 32-bit `url.hashCode()`
+  (needs a favorite-identity migration); `IptvStore.scan`
+  slice totals can overstate on the legacy path only;
+  `HomeStyle.isClean/isWatch/isIptv` are dead code; TV
+  Town hero art still centre-crops posters to 16:9 as
+  upstream backdrop treatment.
+- **`IptvStore.findVod/findSeries` match by id alone**
+  (no source), unlike `findLive`. Checked and left:
+  M3U ids from `PlaylistMedia.id` always carry bit 62
+  (range 2^62..2^63−1) while Xtream ids are small
+  panel-assigned integers, so a cross-source collision
+  needs a panel id ≥ 2^62 — not reachable in practice.
+- **`IptvEpg.parseXmltvTime` validates day as 1..31 for
+  every month** (Feb 31 rolls into March through the
+  civil-date math) and does not bound the offset hours.
+  Left: the parser is deliberately tolerant, and a panel
+  serving impossible dates already yields approximate
+  guide times; tightening admission could drop otherwise
+  usable listings. Noted for whoever next touches EPG.
+- **`ForecastLogic.hourOfDay` does not range-check
+  0..23**: a malformed API hour (e.g. "25") renders as
+  "25:00"/"1 PM". Display-only, fail-open, data comes
+  from Open-Meteo arrays built by `data/Weather`. Left.
+
+## Unverified, plainly (second pass)
+
+- `:app:connectedDebugAndroidTest` was **not run** —
+  starting an emulator remains out of bounds.
+- S1's SettingsActivity delegation and S8 (weather
+  widget rounding) rest on compilation and lint only;
+  S1's label rule itself is unit-pinned, S8 has no
+  harness (network fetch).
+- The sim was run through a hand-built compiler shim
+  (no `kotlinc` on PATH); its 150 failures are the
+  pre-existing stale pins documented above, not
+  regressions from this pass — every check binding to
+  code touched here passes.
+- Nothing was committed or pushed; there is still no
+  git checkout in this tree. All changes are plain files.

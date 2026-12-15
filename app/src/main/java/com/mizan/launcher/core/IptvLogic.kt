@@ -47,9 +47,17 @@ object IptvLogic {
      * some panels are case-sensitive); the scheme check is not.
      */
     fun normalizeServer(raw: String): String {
-        var s = raw.trim().trimEnd('/')
+        var s = raw.trim()
+        // Strip trailing slashes without eating the scheme separator:
+        // trimEnd('/') turned "http://" into "http:" and the scheme
+        // re-add below produced the garbage host "http://http:".
+        while (s.endsWith('/') && !s.endsWith("://")) s = s.dropLast(1)
         if (s.isEmpty()) return ""
         val lower = s.lowercase()
+        // A bare scheme (with or without slashes) has no host at all:
+        // it must read as "not configured", never as a configured
+        // server named after the scheme itself.
+        if (lower == "http:" || lower == "https:" || lower == "http://" || lower == "https://") return ""
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
             s = "http://$s"
         }
@@ -693,7 +701,7 @@ object IptvLogic {
             Card(
                 KIND_VOD, v.key, v.id.toString(), v.name, v.icon,
                 if (v.rating.isNotEmpty()) "★ " + v.rating else "", "", -1f,
-                v.catKey, SRC_XTREAM, v.ext, ""
+                v.catKey, v.source, v.ext, v.directUrl
             )
         }
         if (movieCards.isNotEmpty()) rows.add(HomeRow(RowKind.MOVIES, "Movies", movieCards))
@@ -702,7 +710,7 @@ object IptvLogic {
             Card(
                 KIND_SERIES, s.key, s.id.toString(), s.name, s.cover,
                 if (s.rating.isNotEmpty()) "★ " + s.rating else "", "", -1f,
-                s.catKey, SRC_XTREAM, "", ""
+                s.catKey, s.source, "", s.directUrl
             )
         }
         if (seriesCards.isNotEmpty()) rows.add(HomeRow(RowKind.SERIES, "Series", seriesCards))
@@ -801,7 +809,7 @@ object IptvLogic {
             Card(
                 KIND_VOD, v.key, v.id.toString(), v.name, v.icon,
                 if (v.rating.isNotEmpty()) "★ " + v.rating else "", "", -1f,
-                v.catKey, SRC_XTREAM, v.ext, ""
+                v.catKey, v.source, v.ext, v.directUrl
             )
         }
         if (movieCards.isNotEmpty()) rows.add(HomeRow(RowKind.MOVIES, "Movies", movieCards))
@@ -810,7 +818,7 @@ object IptvLogic {
             Card(
                 KIND_SERIES, s.key, s.id.toString(), s.name, s.cover,
                 if (s.rating.isNotEmpty()) "★ " + s.rating else "", "", -1f,
-                s.catKey, SRC_XTREAM, "", ""
+                s.catKey, s.source, "", s.directUrl
             )
         }
         if (seriesCards.isNotEmpty()) rows.add(HomeRow(RowKind.SERIES, "Series", seriesCards))

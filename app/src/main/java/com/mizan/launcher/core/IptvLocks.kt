@@ -86,7 +86,11 @@ object IptvLocks {
         // without it nowMs - stampMs is negative and always "inside"
         // the window.
         if (graceMinutes > 0) return nowMs >= stampMs && nowMs - stampMs < graceMinutes * 60_000L
-        return stampMs >= sessionStartMs
+        // Session mode carries the same future-stamp rule: a stamp
+        // dated after [nowMs] (clock moved backwards after a prior
+        // session's unlock) must not validate in a fresh session
+        // whose start predates it.
+        return stampMs >= sessionStartMs && stampMs <= nowMs
     }
 
     /**

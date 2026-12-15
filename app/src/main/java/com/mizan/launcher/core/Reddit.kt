@@ -299,6 +299,18 @@ object RedditRss {
                 "�"
             }
         }
+        // Hexadecimal references (&#x1F600;) — the same decode (and
+        // the same invalid → replacement fallback) as core/IptvEpg,
+        // which handles both forms; a hex reference left literal
+        // would show raw "&#x…;" text in titles and thumbnail URLs.
+        out = Regex("&#x([0-9a-fA-F]+);", RegexOption.IGNORE_CASE).replace(out) { m ->
+            val code = m.groupValues[1].toIntOrNull(16)
+            if (code != null && code in 0..0x10FFFF && code !in 0xD800..0xDFFF) {
+                String(Character.toChars(code))
+            } else {
+                "�"
+            }
+        }
         // &amp; last, so "&amp;lt;" becomes "&lt;" and not "<".
         return out.replace("&amp;", "&")
     }
@@ -354,11 +366,16 @@ object RedditStatus {
  */
 object RedditCacheCodec {
 
+    // \r escaped for the same reason as LayoutCodec: decode reads
+    // lines(), which also breaks on \r — a raw carriage return in a
+    // post title would split its cache line and drop the entry.
     private fun esc(s: String): String = s
         .replace("%", "%25").replace("|", "%7C").replace(",", "%2C").replace("\n", "%0A")
+        .replace("\r", "%0D")
 
     private fun unesc(s: String): String = s
-        .replace("%0A", "\n").replace("%2C", ",").replace("%7C", "|").replace("%25", "%")
+        .replace("%0A", "\n").replace("%0D", "\r").replace("%2C", ",").replace("%7C", "|")
+        .replace("%25", "%")
 
     fun encode(images: List<RedditImage>): String =
         images.joinToString("\n") { img ->

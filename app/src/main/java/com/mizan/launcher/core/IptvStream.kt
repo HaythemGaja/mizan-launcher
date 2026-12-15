@@ -225,7 +225,13 @@ object IptvStream {
                         else -> throw IllegalArgumentException("bad escape $e")
                     }
                 }
-                else -> sb.append(ch.toChar())
+                else -> {
+                    // Raw control characters are malformed JSON — the
+                    // same rejection core/JsonMini applies, so the two
+                    // paths never disagree about a document.
+                    if (ch < 0x20) throw IllegalArgumentException("control character")
+                    sb.append(ch.toChar())
+                }
             }
         }
     }

@@ -104,7 +104,10 @@ object Weather {
                     }
                 }
                 result = Snapshot(
-                    text = "${temp.toInt()}${units.tempSymbol} ${codeToText(code)}",
+                    // Math.round, like ForecastLogic.tempText: truncating
+                    // here made the widget read 1° off the forecast
+                    // screen for the same fetch (72.9° → "72°F" vs "73°F").
+                    text = "${Math.round(temp).toInt()}${units.tempSymbol} ${codeToText(code)}",
                     code = code,
                     isDay = isDay,
                     temp = temp,

@@ -9,6 +9,12 @@ import com.mizan.launcher.core.IptvStream
 import com.mizan.launcher.core.JsonMini
 import com.mizan.launcher.core.RedditRss
 import com.mizan.launcher.core.RedditWallpapers
+import com.mizan.launcher.core.Folder
+import com.mizan.launcher.core.LayoutCodec
+import com.mizan.launcher.core.LayoutData
+import com.mizan.launcher.core.ProfileNames
+import com.mizan.launcher.core.RedditCacheCodec
+import com.mizan.launcher.core.RedditImage
 import com.mizan.launcher.core.RemoteHttp
 import com.mizan.launcher.core.RemoteProtocol
 import com.mizan.launcher.data.DecodeBounds
@@ -173,5 +179,88 @@ class LauncherRegressionTest {
         assertEquals(Artwork.Fit.CROP_FILL, Artwork.landscapeFit(true))
         assertEquals(Artwork.Fit.FIT_COMPLETE, Artwork.headerFit(false))
         assertEquals(Artwork.Fit.CROP_FILL, Artwork.headerFit(true))
+    }
+    @Test fun pickerLabelsStayUniqueForCraftedNames() {
+        // A name that itself ends in "(Profile N)" must not collide
+        // with the suffix generated for a duplicate name.
+        val labels = ProfileNames.pickerLabels(listOf(1, 2, 3), listOf("Kids", "Kids", "Kids (Profile 1)"))
+        assertEquals(3, labels.toSet().size)
+        assertEquals(2, labels.indexOf(labels[2]))
+        val noneLabels = ProfileNames.pickerLabels(listOf(1, 2), listOf("None", "None (Profile 1)"))
+        assertEquals(2, noneLabels.toSet().size)
+        assertFalse(noneLabels.contains("None"))
+        // Plain unique names pass through untouched.
+        assertEquals(listOf("A", "B"), ProfileNames.pickerLabels(listOf(1, 2), listOf("A", "B")))
+    }
+    @Test fun homeCardsKeepItemSourceAndDirectUrl() {
+        val vod = IptvLogic.VodItem(7L, "Film", "", "g1", "Movies", "", "", 0,
+            IptvLogic.SRC_M3U, "http://x/movie.mp4")
+        val series = IptvLogic.SeriesItem(9L, "Show", "", "g1", "Series", "", "", 0,
+            IptvLogic.SRC_M3U, "")
+        val cats = IptvLogic.Catalogues(vods = listOf(vod), series = listOf(series))
+        val rows = IptvLogic.homeRows(cats, emptyList(), emptyList(), emptySet())
+        val movie = rows.single { it.kind == IptvLogic.RowKind.MOVIES }.cards.single()
+        assertEquals(IptvLogic.SRC_M3U, movie.source)
+        assertEquals("http://x/movie.mp4", movie.directUrl)
+        val show = rows.single { it.kind == IptvLogic.RowKind.SERIES }.cards.single()
+        assertEquals(IptvLogic.SRC_M3U, show.source)
+        val sliced = IptvLogic.homeRowsSliced(emptyList(), emptyList(), emptySet(),
+            emptyList(), emptyList(), listOf(vod), listOf(series))
+        val slicedMovie = sliced.single { it.kind == IptvLogic.RowKind.MOVIES }.cards.single()
+        assertEquals(IptvLogic.SRC_M3U, slicedMovie.source)
+        assertEquals("http://x/movie.mp4", slicedMovie.directUrl)
+        val slicedShow = sliced.single { it.kind == IptvLogic.RowKind.SERIES }.cards.single()
+        assertEquals(IptvLogic.SRC_M3U, slicedShow.source)
+    }
+    @Test fun streamingStringsRejectRawControlCharacters() {
+        try {
+            IptvStream.streamArray(StringReader("[{\"a\":\"x\ny\"}]")) {}
+            fail("raw control character must be rejected like JsonMini rejects it")
+        } catch (e: IllegalArgumentException) { }
+        val rows = mutableListOf<Map<String, Any?>>()
+        IptvStream.streamArray(StringReader("[{\"a\":\"x\\ny\"}]")) { rows.add(it) }
+        assertEquals("x\ny", rows[0]["a"])
+    }
+    @Test fun sessionStampRejectsFutureStamps() {
+        val now = 1_000_000L
+        val sessionStart = now - 3_600_000L
+        // In-session stamp holds in "every time" mode…
+        assertTrue(IptvLocks.stampValid(now - 1_000L, 0, now, sessionStart))
+        // …but a future-dated stamp never validates, even in session mode.
+        assertFalse(IptvLocks.stampValid(now + 60_000L, 0, now, sessionStart))
+        assertFalse(IptvLocks.stampValid(now + 86_400_000L, 0, now, sessionStart))
+    }
+    @Test fun normalizeServerRejectsSchemeOnlyInput() {
+        assertEquals("", IptvLogic.normalizeServer("http://"))
+        assertEquals("", IptvLogic.normalizeServer("https://"))
+        assertEquals("", IptvLogic.normalizeServer("http:///"))
+        assertEquals("", IptvLogic.normalizeServer("http:"))
+        // Ordinary inputs keep their established shapes.
+        assertEquals("http://example.com", IptvLogic.normalizeServer("example.com/"))
+        assertEquals("https://Host:8080", IptvLogic.normalizeServer("https://Host:8080///"))
+        assertEquals("http://EXAMPLE.tv", IptvLogic.normalizeServer("EXAMPLE.tv"))
+        assertFalse(IptvLogic.account("http://", "u", "p").isConfigured)
+    }
+    @Test fun layoutCodecRoundTripsCarriageReturns() {
+        val data = LayoutData(folders = mutableListOf(
+            Folder("f1", "A\rB", mutableListOf(com.mizan.launcher.core.FolderEntry.App("com.example.app")))))
+        val decoded = LayoutCodec.decode(LayoutCodec.encode(data))
+        assertEquals(1, decoded.folders.size)
+        assertEquals("A\rB", decoded.folders[0].name)
+    }
+    @Test fun redditCacheRoundTripsCarriageReturns() {
+        val img = RedditImage("A\rB", "https://i.redd.it/x.jpg", 1, 2, "wallpaper", "https://x")
+        val decoded = RedditCacheCodec.decode(RedditCacheCodec.encode(listOf(img)))
+        assertEquals(listOf(img), decoded)
+        // A literal "%0D" in a title must not decode into a carriage return.
+        val tricky = img.copy(title = "100%0Ddone")
+        assertEquals(listOf(tricky), RedditCacheCodec.decode(RedditCacheCodec.encode(listOf(tricky))))
+    }
+    @Test fun redditRssDecodesHexReferences() {
+        assertEquals("\uD83D\uDE00", RedditRss.xmlUnescape("&#x1F600;"))
+        assertEquals("\uD83D\uDE00", RedditRss.xmlUnescape("&#X1f600;"))
+        assertEquals("café", RedditRss.xmlUnescape("caf&#xe9;"))
+        assertEquals("�", RedditRss.xmlUnescape("&#x110000;"))
+        assertEquals("�", RedditRss.xmlUnescape("&#xD800;"))
     }
 }

@@ -2197,13 +2197,10 @@ class SettingsActivity : Activity() {
      * indexOf can never land on the wrong profile — the delete and
      * reset flows act on real profile data.
      */
-    private fun profilePickerLabels(existing: List<Int>): List<String> {
-        val names = existing.map { prefs.profileDisplayName(it) }
-        return existing.mapIndexed { i, p ->
-            val name = names[i]
-            if (name == "None" || names.count { it == name } > 1) "$name (Profile $p)" else name
-        }
-    }
+    private fun profilePickerLabels(existing: List<Int>): List<String> =
+        com.mizan.launcher.core.ProfileNames.pickerLabels(
+            existing, existing.map { prefs.profileDisplayName(it) }
+        )
 
     private fun pickFrom(options: List<String>, current: String, apply: (String) -> Unit) {
         val idx = options.indexOf(current).coerceAtLeast(0)

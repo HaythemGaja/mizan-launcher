@@ -50,4 +50,28 @@ object ProfileNames {
         val custom = normalize(customName)
         return if (custom.isNotEmpty()) custom else defaultLabel(profile, isGuest)
     }
+
+    /**
+     * Picker labels for [profiles] (parallel to [displayNames], already
+     * resolved via [display]): every label is UNIQUE, so a picker can
+     * map the tapped label back by index exactly — two profiles sharing
+     * a display name (or one named "None", the Guest picker's
+     * no-guest entry) gain a `(Profile N)` suffix. The suffix loop
+     * runs until the label is unused, so a name that itself ends with
+     * `(Profile N)` (e.g. profiles "Kids", "Kids", "Kids (Profile 1)")
+     * can never collide with a generated suffix either.
+     */
+    fun pickerLabels(profiles: List<Int>, displayNames: List<String>): List<String> {
+        val used = HashSet<String>()
+        return profiles.mapIndexed { i, p ->
+            val name = displayNames.getOrElse(i) { defaultLabel(p, false) }
+            var label = if (name == "None" || displayNames.count { it == name } > 1) {
+                "$name (Profile $p)"
+            } else {
+                name
+            }
+            while (!used.add(label)) label = "$label (Profile $p)"
+            label
+        }
+    }
 }
