@@ -522,3 +522,329 @@ Baseline before these fixes, then after:
   code touched here passes.
 - Nothing was committed or pushed; there is still no
   git checkout in this tree. All changes are plain files.
+
+---
+
+# Targeted third pass (appended)
+
+Themes only, per the Dec 15 plan: clean-checkout buildability,
+README accuracy against the code, and security (exported
+components, intent handling, credential storage). Pass 1+2
+fixes were read and not redone. Same constraints: smallest
+correct changes, no redesign or new features, no commit/push,
+no emulator, no keystore added. Build environment this pass:
+Temurin JDK 17.0.21.1 (`~/jdks/jdk17`), Android SDK platform
+34 + build-tools 34.0.0 (`~/Android/Sdk`), Gradle wrapper 8.7.
+
+## Fixes applied (third pass)
+
+### T1. System backup carried every credential the app promises to keep on the TV
+
+- Where: `app/src/main/AndroidManifest.xml` (`allowBackup="true"`
+  with no backup rules), new `app/src/main/res/xml/backup_rules.xml`
+  and `app/src/main/res/xml/data_extraction_rules.xml`;
+  `phone-remote/app/src/main/AndroidManifest.xml` (no backup
+  attributes at all), new
+  `phone-remote/app/src/main/res/xml/backup_rules.xml` and
+  `phone-remote/app/src/main/res/xml/data_extraction_rules.xml`;
+  pins in `verification/run.py`.
+- Mechanism: the app's own promises are explicit — Settings
+  › IPTV tells the user the server/username/password are
+  "stored only on this TV — never in backups, diagnostics or
+  logs" (`ui/SettingsActivity.kt`), `data/Prefs.kt` states the
+  same hard rule for the Xtream account, the M3U/EPG URLs, the
+  arrow pattern and the phone-remote pairing code ("the only
+  credential ... never in backups"), and the in-app Sreeb
+  settings backup honours it with an allowlist export that
+  omits all of them. But system backup bypassed all of that:
+  with `allowBackup="true"` and no rules, Auto Backup (cloud),
+  `adb backup` (pre-12) and Android 12+ device-to-device
+  transfer include every private file, including
+  `shared_prefs/mizan_launcher.xml` (`iptv_pass` in plain text,
+  `iptv_m3u_url`/`iptv_epg_url` which may embed credentials,
+  `arrow_pin`, `phone_remote_code`), `shared_prefs/keys.xml`
+  (the TMDB key, `tvtown/Keys.java`), `shared_prefs/remote_key.xml`
+  (the RSA private key the phone remote uses, PKCS8 in plain
+  text, `tvtown/RemoteKeys.java`), and both databases
+  (`iptv-library.db`, `iptv-profiles.db` — M3U direct URLs and
+  favorites carrying stream URLs, which `data/Prefs.kt`
+  likewise keeps out of backups). The phone companion stored
+  its pairing code the same way (`sreeb_remote.xml`) with
+  backup left at the platform default. Any of these channels
+  uploads or copies the credentials off the device the user
+  was promised they never leave.
+- Fix: launcher keeps `allowBackup="true"` for harmless
+  settings but excludes the three credential prefs files and
+  both databases (including `-wal`/`-shm`/`-journal` sidecars)
+  in both rule formats: `fullBackupContent` for Android 11
+  and below, `dataExtractionRules` for Android 12+ with the
+  same excludes under both `cloud-backup` and
+  `device-transfer` (on API 31+, `allowBackup` governs only
+  cloud backup; transfers are governed by the rules file).
+  The phone app sets `allowBackup="false"`, adds both rule
+  attributes, and excludes `sreeb_remote.xml` everywhere.
+  Catalogues re-download after a restore, so excluding the
+  databases loses nothing that cannot be rebuilt; the in-app
+  Sreeb and TV Town backup exports are file-based and
+  unaffected.
+- Test: new assertions in `verification/run.py` — manifest
+  attributes present in both apps, and every credential store
+  excluded in the pre-12 rules and in both API-31+ sections.
+  Before the fix the new block fails at the first manifest
+  assertion (`AssertionError: launcher_app.get(...fullBackupContent...)`);
+  after it, the script prints "Backup rules exclude credential
+  stores passed". The built APKs were also inspected with
+  `aapt2`: both rule XML files are packaged, the manifest
+  carries `fullBackupContent`/`dataExtractionRules` (launcher)
+  and `allowBackup=false` (phone), and the launcher's
+  exported-component count is unchanged at 9. Actual Auto
+  Backup / transfer behaviour on a device was not exercised
+  (no emulator per orders) — see Unverified.
+
+### T2. A signing keystore placed for the README build could be committed by accident
+
+- Where: `.gitignore`.
+- Mechanism: the README's in-place-update instructions have
+  the user point `MIZAN_KEYSTORE` at the original signing key,
+  typically a file dropped in the checkout (`release.jks`,
+  `mizan.keystore`). `.gitignore` covered only the
+  `.keystores/` directory, so such a file at the root (or in
+  `phone-remote/`, whose env vars are `SREEBREMOTE_*`) showed
+  as an ordinary untracked file and a `git add -A` would
+  commit the signing key to a public repo. Reproduced in a
+  scratch git repo with this `.gitignore`: `mizan-release.jks`
+  and `release.keystore` were untracked and
+  `git check-ignore` matched nothing.
+- Fix: added `*.keystore`, `*.jks` and `*.p12` (slash-less
+  patterns, so they apply at every depth, including
+  `phone-remote/`).
+- Test: same scratch repo after the fix — both files are
+  ignored at the root and in a subdirectory
+  (`sub/phone.jks` matched by the `*.jks` line).
+
+### T3. README's verification command failed without `java` on PATH
+
+- Where: `README.md`, "Build and verify".
+- Mechanism: `verification/run.py` invokes bare `javac`/`java`
+  (lines 15–18), so it needs a JDK's `bin` on PATH — a setup
+  where only `JAVA_HOME` is set (common with version-manager
+  JDK installs) fails with a `FileNotFoundError: 'java'`
+  traceback. Reproduced exactly that way on a clean copy.
+  The README presented the command bare while stating the
+  JDK requirement only for the Gradle commands above it.
+- Fix: the sentence now reads "`python3 verification/run.py`
+  (needs JDK 17 `java` and `javac` on PATH) runs host checks …".
+  No script change: the script already pins JDK 17+ itself,
+  supports its optional FFmpeg step, and `os.chdir(root)`
+  makes it runnable from any directory as its docstring says.
+- Test: none (documentation). Verified by the reproduction
+  above and by the script's green runs with JDK 17 on PATH.
+
+## README accuracy — checked, no change needed
+
+Every other load-bearing README claim was traced to code:
+
+- Version 4.0 / code 51 / `com.mizan.launcher` match
+  `app/build.gradle.kts`; signing env var names match the
+  build files; Gradle 8.7 wrapper, JDK 17 and platform 34
+  match the wrapper properties and `compileSdk`. The debug
+  APK path exists in a clean build.
+- Settings paths are real: **Settings › IPTV** (server,
+  username, password, M3U + XMLTV URLs, **Refresh now**),
+  **Sort sections** (move/hide over the shared row order,
+  which includes the IPTV shelf keys — `CinemaHomeActivity`
+  renders shelves in that order and honours visibility), and
+  **Look & wallpaper › Home style** (Compact TV / TV Town
+  Cinema; unset defaults to Cinema, an explicit Compact TV
+  choice survives upgrade — `data/Prefs.kt`, `core/HomeStyle`).
+- The shelf table matches `data/IptvShelves.load` line by
+  line: provider chart categories (`trending|popular|…`)
+  followed by the profile's 7-day plays (`plays` table,
+  session primary key + `INSERT OR IGNORE` = once per
+  playback session), the browse-catalogue card when a new
+  library has no chart and no plays, resume-backed Continue
+  watching, Up Next recorded at episode end / 95% position,
+  For You from watched/saved categories with a
+  ratings-then-catalogue-order fallback, Want to Watch from
+  the shared favorites list, Missed restricted to
+  `hasArchive` channels inside their archive window, and
+  This week cards offering "Tune to channel" or the
+  programme guide.
+- Player claims match `ui/PlayerActivity.kt`: Media3
+  HLS/DASH, seek increments and seekable-only resume,
+  previous/next within the play queue, track and subtitle
+  selection, playback speed, aspect ratio, retry.
+- Playlist claims match `core/PlaylistMedia.java` (episode
+  `SxxExx` grouping; movie-vs-live from group names and
+  stream paths). Search does span live, movies and series
+  (`ui/IptvActivity` search tab).
+- Upgrade section: legacy catalogue import, per-profile
+  positions/favorites association and rollback-on-incomplete
+  refresh are what the instrumented
+  `UpgradeAndPlaybackTest` exercises; the TV Town
+  Want-to-Watch import (`data/TownIptvBridge.importTownList`)
+  does target the lowest-numbered profile, only when that
+  profile's home opens, by IPTV id or unique title+year
+  match, leaving unmatched titles in the legacy list.
+- `verification/run.py` output lines match the README
+  description (settings focus / playlist, SQLite, components
+  and resource XML, FFmpeg fixtures when installed), and
+  `.github/workflows/android.yml` does include both the
+  Gradle build and the emulator job as described. `sim/`
+  and the root TEST_LOG files are indeed historical (pass 2
+  found the sim's pins stale against this tree; unchanged).
+
+## Clean-checkout buildability — no defect found
+
+A tar copy of the tree excluding `.gradle/`, every `build/`
+and `local.properties` was built before any fix and again
+after, with `JAVA_HOME` = Temurin 17.0.21.1 and
+`ANDROID_HOME` = `~/Android/Sdk`: `:app:testDebugUnitTest
+:app:lintDebug :app:assembleDebug` and the same three tasks
+in `phone-remote/` both reach BUILD SUCCESSFUL, as does
+`python3 verification/run.py`. The wrappers are present and
+executable in both projects, signing is opt-in via env vars
+(debug builds need no keystore), and the root `.gitignore`
+patterns (`build/`, `.gradle/`, `local.properties`, `*.apk`)
+match at every depth, so build output stays out of a fresh
+checkout's commits. Caveat: this machine's `~/.gradle`
+dependency cache was warm, so a fully cold machine's first
+download from google()/mavenCentral() was not exercised —
+that path is plain repo configuration, unchanged here.
+
+## Security — audited, no other reachable defect found
+
+- Exported components: the built launcher APK exports
+  exactly the 9 components the source manifest declares, all
+  correctly guarded — `MainActivity` (HOME/LAUNCHER, ignores
+  intent extras), both notification-listener services, both
+  dream services and three accessibility services (each
+  behind its `BIND_*` permission),
+  and `BootReceiver`. Every other activity is
+  `exported="false"`; all extra-readers (`PlayerActivity`,
+  `IptvActivity`, `SettingsActivity`, town `TitleActivity`)
+  sit behind that. No content providers exist. The phone
+  APK exports only its launcher activity.
+- Intent handling: dynamic receivers listen only to system
+  broadcasts (`SCREEN_ON/OFF`, `CLOSE_SYSTEM_DIALOGS`, drive
+  mounts — protected actions other apps cannot forge, even
+  though `Perms.listen` registers them `RECEIVER_EXPORTED`).
+  The updater's `Result` receiver is non-exported and fed by
+  an explicit `PendingIntent` with `FLAG_MUTABLE` only
+  because `PackageInstaller` must fill the status extras —
+  the standard pattern. "Play in…" hands a credential-bearing
+  Xtream URL only to the player the user explicitly picks in
+  the dialog, by documented design (`ui/PlayIn.kt`), and
+  never logs it. No WebView exists in the app.
+- Credential handling besides T1: diagnostics redaction
+  (`core/Diag.kt`) strips credential URLs wholesale; remote
+  `status` replies expose only style/theme ids, lock flags
+  and a title count (`core/RemoteProtocol.kt`); all three accessibility
+  configs set `canRetrieveWindowContent="false"`; the TMDB
+  key in this merge is typed on the TV keyboard only.
+
+## Found, not fixed (third pass)
+
+- **`BootReceiver` is `exported="true"`** and checks the
+  action in code, so another installed app can send it an
+  explicit intent with action `BOOT_COMPLETED` and trigger
+  its (harmless) work: warm the app-list cache, stamp
+  `last_boot_at`, best-effort home launch. Mechanism checked:
+  no data is read out and nothing privileged happens beyond
+  what any app can already do with a HOME intent. Left:
+  flipping to `exported="false"` changes boot-delivery
+  behaviour across OEMs for negligible gain.
+- **TV Town's in-app backup exports the TMDB key** in plain
+  JSON (`tvtown/Backup.java` FILES includes `keys`) to the
+  user's drive or Downloads. It is the upstream feature,
+  documented in its own header ("and the keys you added"),
+  runs only when the user explicitly chooses Backup, and is
+  separate from Sreeb's allowlist settings backup (which
+  excludes it, matching T1's promise). Left as the documented
+  upstream behaviour; noted so nobody mistakes it for the
+  system-backup channel fixed in T1.
+- **Cleartext traffic stays on** in both apps
+  (`usesCleartextTraffic="true"`, deliberate and documented
+  in both manifests): Xtream/M3U/EPG endpoints and the LAN
+  remote listener are plain HTTP by protocol. This is the
+  accepted design tradeoff of the app, not a regression;
+  credentials still never enter logs, diagnostics, intents
+  (user-picked hand-off excepted) or — after T1 — backups.
+- **Credentials remain plain text in MODE_PRIVATE
+  preferences** on the device (IPTV password, pairing code,
+  TMDB key, ADB private key). That is Android's app-private
+  storage; encrypting it would mean a new dependency and a
+  migration on TV hardware, and the reachable exfiltration
+  channel (system backup/transfer) is the one closed by T1.
+  Pass 1+2 findings otherwise stand as recorded there
+  (M3U live 32-bit ids, stale sim pins, dead
+  `HomeStyle.isClean/isWatch/isIptv`, TV Town hero cropping).
+
+## Exact test and build results (third pass, this machine)
+
+Baseline clean-copy build (before fixes), then after:
+
+- Clean copy, `./gradlew --no-daemon :app:testDebugUnitTest
+  :app:lintDebug :app:assembleDebug` — before: BUILD
+  SUCCESSFUL (2m 41s); after (fixed files synced in, build
+  dirs removed): BUILD SUCCESSFUL (18s, cache-assisted).
+- Clean copy, `cd phone-remote && ./gradlew --no-daemon
+  :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`
+  — before: BUILD SUCCESSFUL (53s); after: BUILD SUCCESSFUL
+  (41s).
+- Main tree, launcher gates after fixes: BUILD SUCCESSFUL;
+  unit tests **37** (31 LauncherRegressionTest + 6
+  SettingsRegressionTest), 0 failures/errors/skipped (counts
+  read from the JUnit XML reports; no JVM tests added this
+  pass — the new pins live in `verification/run.py`);
+  lint **0 errors**, 255 warnings (identical to pass 1+2);
+  debug APK 6,974,102 bytes, default debug signing.
+- Main tree, phone-remote gates after fixes: BUILD
+  SUCCESSFUL; RemoteRegressionTest **5 tests**, 0 failures;
+  lint **0 errors**, 29 warnings (a transient 30th warning
+  from the first form of T1 — missing pre-12
+  `fullBackupContent` — was closed by adding the phone
+  `backup_rules.xml`, returning to the pass-2 count);
+  debug APK 817,837 bytes.
+- `python3 verification/run.py` (JDK 17 on PATH): 88 Android
+  Java sources parsed, **105 focus and playlist assertions
+  passed**, SQLite checks passed, component registrations
+  and resource XML passed, **backup-rule exclusions passed**
+  (new; failed on the pre-fix tree as recorded under T1),
+  MP4/HLS/DASH fixtures decoded with FFmpeg. Without `java`
+  on PATH the script dies with `FileNotFoundError` before
+  any check runs — the failure behind T3.
+- `aapt2` on the built APKs: launcher `allowBackup=true`
+  with `fullBackupContent`/`dataExtractionRules` resource
+  ids present and both rule files packaged with the full
+  exclude lists; phone `allowBackup=false` with both rule
+  files packaged; launcher exported=true count 9 (unchanged).
+- `.gitignore` scratch-repo check: before, `*.jks`/`*.keystore`
+  files untracked and unignored; after, ignored at root and
+  in subdirectories.
+
+## Unverified, plainly (third pass)
+
+- `:app:connectedDebugAndroidTest` was **not run** —
+  starting an emulator remains out of bounds. The
+  instrumented migration/playback/settings-focus suite is
+  therefore unverified here, as before.
+- T1's runtime effect (Auto Backup, `adb backup`, and
+  device-to-device transfer actually honouring the new
+  rules on a TV/phone) was not exercised on a device; the
+  evidence is the packaged rules, the manifest attributes
+  in the built APKs, lint, and the `verification/run.py`
+  assertions. The rules' semantics follow the platform
+  contract quoted by lint itself (API 31+: `allowBackup`
+  governs cloud backup only, transfers follow
+  `dataExtractionRules`).
+- A fully cold Gradle build (empty dependency cache,
+  wrapper distribution download) was not exercised; the
+  clean-copy builds shared this machine's `~/.gradle`
+  caches. The wrapper downloaded/worked here in pass 1+2
+  on this machine class; CI (`setup-gradle` 8.7) covers the
+  cold path.
+- The historical sim was not re-run this pass (out of the
+  targeted themes; pass 2 recorded its 150 stale pins).
+- Nothing was committed or pushed; there is still no git
+  checkout in this tree. All changes are plain files.

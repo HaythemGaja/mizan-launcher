@@ -5,8 +5,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- No cloud backup at all, and the rules file keeps the stored
+         pairing code out of device-to-device transfers too: it is the
+         credential for the TV remote listener. -->
     <application
         android:label="Sreeb Remote"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="true">
         <!-- Cleartext is required: the TV listener speaks plain HTTP
              on the LAN (no TLS on a home network with no hostname).

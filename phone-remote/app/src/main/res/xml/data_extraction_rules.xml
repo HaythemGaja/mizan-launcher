@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only store this app keeps is sreeb_remote.xml: the TV address
+     and the 6-digit pairing code, which is the credential for the TV
+     remote listener. Cloud backup is off in the manifest; this keeps
+     the pairing code out of Android 12+ device-to-device transfers
+     as well, so it never leaves this phone in a backup. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="sreeb_remote.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="sreeb_remote.xml" />
+    </device-transfer>
+</data-extraction-rules>

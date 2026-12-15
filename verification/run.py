@@ -72,6 +72,27 @@ for elem in manifest.findall(".//activity")+manifest.findall(".//service")+manif
 assert "com.haythem.tvtracker" not in pathlib.Path("app/src/main/AndroidManifest.xml").read_text()
 for file in pathlib.Path("app/src/main/res").rglob("*.xml"): ET.parse(file)
 print("Android component registrations and resource XML passed")
+def excluded_paths(xml_file, sections):
+    doc = ET.parse(xml_file).getroot()
+    scopes = [doc] if sections is None else [doc.find(section) for section in sections]
+    return {(e.get("domain"), e.get("path")) for scope in scopes for e in scope.findall("exclude")}
+credential_excludes = {("sharedpref","mizan_launcher.xml"),("sharedpref","keys.xml"),("sharedpref","remote_key.xml"),
+                       ("database","iptv-library.db"),("database","iptv-profiles.db")}
+launcher_app = manifest.getroot().find("application")
+assert launcher_app.get(ns+"fullBackupContent") == "@xml/backup_rules"
+assert launcher_app.get(ns+"dataExtractionRules") == "@xml/data_extraction_rules"
+assert credential_excludes <= excluded_paths("app/src/main/res/xml/backup_rules.xml", None), "pre-31 backup rules miss a credential store"
+for section in ["cloud-backup","device-transfer"]:
+    assert credential_excludes <= excluded_paths("app/src/main/res/xml/data_extraction_rules.xml", [section]), section
+phone_app = ET.parse("phone-remote/app/src/main/AndroidManifest.xml").getroot().find("application")
+assert phone_app.get(ns+"allowBackup") == "false"
+assert phone_app.get(ns+"fullBackupContent") == "@xml/backup_rules"
+assert phone_app.get(ns+"dataExtractionRules") == "@xml/data_extraction_rules"
+assert {("sharedpref","sreeb_remote.xml")} <= excluded_paths(
+    "phone-remote/app/src/main/res/xml/backup_rules.xml", None)
+assert {("sharedpref","sreeb_remote.xml")} <= excluded_paths(
+    "phone-remote/app/src/main/res/xml/data_extraction_rules.xml", ["device-transfer"])
+print("Backup rules exclude credential stores passed")
 if shutil.which("ffmpeg"):
     for fixture in ["movie.mp4","live.m3u8","show.mpd"]:
         subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(root/"app/src/androidTest/assets/media"/fixture),

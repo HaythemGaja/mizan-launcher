@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- System-backup exclusions for Android 11 and below. The excluded
+     stores hold credentials (IPTV password and playlist/guide URLs,
+     phone-remote pairing code, TMDB key, ADB private key) and stream
+     URLs, which the app promises never leave this TV in a backup.
+     Android 12+ uses data_extraction_rules.xml instead. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="mizan_launcher.xml" />
+    <exclude domain="sharedpref" path="keys.xml" />
+    <exclude domain="sharedpref" path="remote_key.xml" />
+    <exclude domain="database" path="iptv-library.db" />
+    <exclude domain="database" path="iptv-library.db-wal" />
+    <exclude domain="database" path="iptv-library.db-shm" />
+    <exclude domain="database" path="iptv-library.db-journal" />
+    <exclude domain="database" path="iptv-profiles.db" />
+    <exclude domain="database" path="iptv-profiles.db-wal" />
+    <exclude domain="database" path="iptv-profiles.db-shm" />
+    <exclude domain="database" path="iptv-profiles.db-journal" />
+</full-backup-content>

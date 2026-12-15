@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pre-Android 12 counterpart of data_extraction_rules.xml. Cloud
+     backup is off (allowBackup=false); this keeps the stored pairing
+     code out of adb/device backups on older Android as well. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="sreeb_remote.xml" />
+</full-backup-content>

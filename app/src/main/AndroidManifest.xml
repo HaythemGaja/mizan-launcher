@@ -121,9 +121,16 @@
          credentials or personal data leave the device over it beyond
          what the user's own IPTV account already sends to his own
          server. (Diagnostics photo, 2026-10-22; spec §22.) -->
+    <!-- allowBackup stays on for harmless settings, but the credential
+         stores (IPTV account, pairing code, TMDB key, ADB private key,
+         and the catalogue databases carrying stream URLs) are excluded
+         from system backups and device transfers by the two rule files
+         below: Settings promises they never leave this TV in a backup. -->
     <application
         android:name=".App"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
