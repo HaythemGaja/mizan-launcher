@@ -38,7 +38,13 @@ final class NoirKit {
         String key = "roboto@" + w;
         Typeface t = faces.get(key);
         if (t == null) {
-            t = Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), w, false);
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                t = Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), w, false);
+            } else {
+                // API 26-27: the weighted create() does not exist yet;
+                // bold stands in for the boldest weight.
+                t = Typeface.create("sans-serif", w >= 700 ? Typeface.BOLD : Typeface.NORMAL);
+            }
             faces.put(key, t);
         }
         return t;

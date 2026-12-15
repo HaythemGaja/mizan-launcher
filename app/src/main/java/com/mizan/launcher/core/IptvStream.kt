@@ -230,6 +230,8 @@ object IptvStream {
         }
     }
 
+    private val NUMBER_RE = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+
     private fun readNumber(c: Cursor): Double {
         val sb = StringBuilder()
         while (true) {
@@ -243,6 +245,15 @@ object IptvStream {
             }
         }
         if (sb.isEmpty()) throw IllegalArgumentException("number")
-        return sb.toString().toDouble()
+        // Same number grammar + finiteness as JsonMini (the class doc
+        // promises identical value semantics): "01", "+1", "1.", ".5"
+        // and non-finite magnitudes ("1e9999" → Infinity) are
+        // malformed here too, so the ingest fails the endpoint and
+        // keeps the old store instead of ingesting garbage ids.
+        val token = sb.toString()
+        if (!NUMBER_RE.matches(token)) throw IllegalArgumentException("number")
+        val value = token.toDouble()
+        if (!value.isFinite()) throw IllegalArgumentException("non-finite number")
+        return value
     }
 }

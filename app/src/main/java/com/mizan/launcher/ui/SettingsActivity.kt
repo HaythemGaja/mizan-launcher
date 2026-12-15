@@ -1092,8 +1092,8 @@ class SettingsActivity : Activity() {
                     // exist (was a hardcoded 1↔2 toggle). switchProfile
                     // clears the grace stamp (v1.9 rule, unchanged).
                     val existing = prefs.profileSet.sorted()
-                    val labels = existing.map { prefs.profileDisplayName(it) }
-                    pickFrom(labels, prefs.profileDisplayName(prefs.currentProfile)) { v ->
+                    val labels = profilePickerLabels(existing)
+                    pickFrom(labels, labels[existing.indexOf(prefs.currentProfile).coerceAtLeast(0)]) { v ->
                         val target = existing[labels.indexOf(v)]
                         prefs.switchProfile(target)
                         toast("Switched to ${prefs.profileDisplayName(prefs.currentProfile)}")
@@ -1127,7 +1127,7 @@ class SettingsActivity : Activity() {
                     if (existing.size <= 1) {
                         toast("Cannot delete the last remaining profile")
                     } else {
-                        val labels = existing.map { prefs.profileDisplayName(it) }
+                        val labels = profilePickerLabels(existing)
                         pickFrom(labels, labels[0]) { v ->
                             val target = existing[labels.indexOf(v)]
                             confirmDialog(
@@ -1147,8 +1147,8 @@ class SettingsActivity : Activity() {
                 })
                 content.addView(row("Reset a profile…", "Restores one profile's settings to defaults (confirmation first)") {
                     val existing = prefs.profileSet.sorted()
-                    val labels = existing.map { prefs.profileDisplayName(it) }
-                    pickFrom(labels, prefs.profileDisplayName(prefs.currentProfile)) { v ->
+                    val labels = profilePickerLabels(existing)
+                    pickFrom(labels, labels[existing.indexOf(prefs.currentProfile).coerceAtLeast(0)]) { v ->
                         val target = existing[labels.indexOf(v)]
                         confirmDialog(
                             "Reset ${prefs.profileDisplayName(target)}?",
@@ -1178,9 +1178,10 @@ class SettingsActivity : Activity() {
                     // v3.14: the picker lists the profiles that
                     // exist (was hardcoded 1 and 2).
                     val existing = prefs.profileSet.sorted()
-                    val labels = listOf("None") + existing.map { prefs.profileDisplayName(it) }
+                    val profLabels = profilePickerLabels(existing)
+                    val labels = listOf("None") + profLabels
                     val currentLabel = if (prefs.guestProfile == 0) "None"
-                        else prefs.profileDisplayName(prefs.guestProfile)
+                        else profLabels[existing.indexOf(prefs.guestProfile).coerceAtLeast(0)]
                     pickFrom(labels, currentLabel) { v ->
                         prefs.guestProfile = if (v == "None") 0
                             else existing[labels.indexOf(v) - 1]
@@ -2186,6 +2187,22 @@ class SettingsActivity : Activity() {
         AlertDialog.Builder(this).setTitle(title).setMessage(message)
             .setPositiveButton(positive) { _, _ -> onConfirm() }
             .setNegativeButton("Cancel", null).show()
+    }
+
+    /**
+     * Picker labels for [existing] profiles, unique even when two
+     * profiles share a display name (or one is literally named
+     * "None", the Guest picker's no-guest entry): duplicates gain a
+     * "(Profile N)" suffix so mapping a picked label back by
+     * indexOf can never land on the wrong profile — the delete and
+     * reset flows act on real profile data.
+     */
+    private fun profilePickerLabels(existing: List<Int>): List<String> {
+        val names = existing.map { prefs.profileDisplayName(it) }
+        return existing.mapIndexed { i, p ->
+            val name = names[i]
+            if (name == "None" || names.count { it == name } > 1) "$name (Profile $p)" else name
+        }
     }
 
     private fun pickFrom(options: List<String>, current: String, apply: (String) -> Unit) {

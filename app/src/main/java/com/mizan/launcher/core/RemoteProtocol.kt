@@ -32,7 +32,9 @@ package com.mizan.launcher.core
  * - status: current style, theme id + options, lock flags,
  *   whether an arrow code is set (never the code itself),
  *   library title count.
- * - setStyle: style must be exactly "clean", "tv" or "watch".
+ * - setStyle: style must be exactly "cinema", "tv", "clean" or
+ *   "watch" (the last two are legacy names that store as Cinema,
+ *   matching core/HomeStyle.normalize).
  * - setTheme: themeId must be one of the TV's preset ids.
  * - setAppLock / setFolderLock: "enabled" must be a JSON boolean.
  * - setArrowCode: arrowCode must be a valid ArrowPinCodec

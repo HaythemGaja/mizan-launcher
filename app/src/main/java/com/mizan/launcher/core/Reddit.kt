@@ -51,7 +51,11 @@ object RedditWallpapers {
     fun isValidSubreddit(name: String): Boolean {
         val n = name.trim()
         if (n.length !in 2..21) return false
-        return n.all { it.isLetterOrDigit() || it == '_' }
+        // ASCII only: Reddit names are letters/digits/underscore, and
+        // Char.isLetterOrDigit() would wave Unicode letters (and
+        // digits like Arabic-Indic ones) into a listing URL that can
+        // never resolve.
+        return n.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' }
     }
 
     /** Clean a user-typed subreddit name: trims, strips an "r/" prefix. */
@@ -288,7 +292,12 @@ object RedditRss {
             .replace("&#39;", "'")
             .replace("&#32;", " ")
         out = Regex("&#(\\d+);").replace(out) { m ->
-            (m.groupValues[1].toIntOrNull()?.toChar() ?: '�').toString()
+            val code = m.groupValues[1].toIntOrNull()
+            if (code != null && code in 0..0x10FFFF && code !in 0xD800..0xDFFF) {
+                String(Character.toChars(code))
+            } else {
+                "�"
+            }
         }
         // &amp; last, so "&amp;lt;" becomes "&lt;" and not "<".
         return out.replace("&amp;", "&")

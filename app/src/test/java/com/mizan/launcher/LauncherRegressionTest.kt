@@ -1,13 +1,21 @@
 package com.mizan.launcher
 
 import com.mizan.launcher.core.AppSearch
+import com.mizan.launcher.core.Artwork
+import com.mizan.launcher.core.IptvEpg
+import com.mizan.launcher.core.IptvLogic
+import com.mizan.launcher.core.IptvLocks
+import com.mizan.launcher.core.IptvStream
 import com.mizan.launcher.core.JsonMini
+import com.mizan.launcher.core.RedditRss
+import com.mizan.launcher.core.RedditWallpapers
 import com.mizan.launcher.core.RemoteHttp
 import com.mizan.launcher.core.RemoteProtocol
 import com.mizan.launcher.data.DecodeBounds
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.StringReader
 import java.util.Locale
 
 class LauncherRegressionTest {
@@ -102,5 +110,68 @@ class LauncherRegressionTest {
         assertFalse(RemoteProtocol.appRequiresPrompt(true, false))
         assertFalse(RemoteProtocol.appRequiresPrompt(false, true))
         assertFalse(RemoteProtocol.appRequiresPrompt(false, false))
+    }
+    @Test fun categoryStampRejectsFutureStamps() {
+        val now = 1_000_000L
+        assertTrue(IptvLocks.stampValid(now - 60_000L, 5, now, 0L))
+        // Exactly at expiry the gate prompts again (UnlockGrace rule).
+        assertFalse(IptvLocks.stampValid(now - 5 * 60_000L, 5, now, 0L))
+        // A stamp from the future (clock moved backwards) never grants grace.
+        assertFalse(IptvLocks.stampValid(now + 60_000L, 5, now, 0L))
+        assertFalse(IptvLocks.stampValid(now + 86_400_000L, 30, now, 0L))
+        // Session mode ("every time") is unchanged: in-session stamps hold.
+        assertTrue(IptvLocks.stampValid(now - 1_000L, 0, now, now - 5_000L))
+        assertFalse(IptvLocks.stampValid(now - 10_000L, 0, now, now - 5_000L))
+        // And through the shared visibility decision.
+        assertTrue(IptvLocks.isLocked("xtream:vod:1", "Movies", setOf("xtream:vod:1"),
+            mapOf("xtream:vod:1" to now + 60_000L), 5, now, 0L, true))
+    }
+    @Test fun xmlNumericRefsDecodeAstralAndRejectInvalid() {
+        assertEquals("\uD83D\uDE00", IptvEpg.xmlUnescape("&#128512;"))
+        assertEquals("\uD83D\uDE00", IptvEpg.xmlUnescape("&#x1F600;"))
+        assertEquals("café", IptvEpg.xmlUnescape("caf&#233;"))
+        // Out-of-range and surrogate references stay literal, never garbage chars.
+        assertEquals("&#x110000;", IptvEpg.xmlUnescape("&#x110000;"))
+        assertEquals("&#xD800;", IptvEpg.xmlUnescape("&#xD800;"))
+        assertEquals("\uD83D\uDE00", RedditRss.xmlUnescape("&#128512;"))
+    }
+    @Test fun streamingNumbersMatchJsonMiniGrammar() {
+        fun bad(json: String) {
+            try { IptvStream.streamArray(StringReader(json)) {}; fail("must reject: $json") }
+            catch (e: IllegalArgumentException) { }
+        }
+        bad("[{\"a\":01}]")
+        bad("[{\"a\":+1}]")
+        bad("[{\"a\":1.}]")
+        bad("[{\"a\":.5}]")
+        bad("[{\"a\":1e9999}]")
+        bad("[{\"a\":--2}]")
+        val rows = mutableListOf<Map<String, Any?>>()
+        assertEquals(1, IptvStream.streamArray(StringReader("[{\"a\":-0.25e2,\"b\":12}]")) { rows.add(it) })
+        assertEquals(-25.0, rows[0]["a"] as Double, 0.001)
+        assertEquals(12.0, rows[0]["b"] as Double, 0.001)
+    }
+    @Test fun subredditNamesAreAsciiOnly() {
+        assertTrue(RedditWallpapers.isValidSubreddit("EarthPorn_2"))
+        assertFalse(RedditWallpapers.isValidSubreddit("café"))
+        assertFalse(RedditWallpapers.isValidSubreddit("١٢٣"))
+        assertFalse(RedditWallpapers.isValidSubreddit("a"))
+        assertFalse(RedditWallpapers.isValidSubreddit("a b"))
+    }
+    @Test fun iptvSearchIsLocaleIndependent() {
+        val cats = IptvLogic.Catalogues(live = listOf(
+            IptvLogic.LiveChannel(1L, "IPTV News", "", "1", "", "", "xtream", "", 0, 0)))
+        val old = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            assertEquals(1, IptvLogic.search(cats, "iptv", emptySet()).live.size)
+            assertEquals(1, IptvLogic.search(cats, "IPTV", emptySet()).live.size)
+        } finally { Locale.setDefault(old) }
+    }
+    @Test fun artworkFitNeverCropsPortraitsIntoLandscapeFrames() {
+        assertEquals(Artwork.Fit.FIT_COMPLETE, Artwork.landscapeFit(false))
+        assertEquals(Artwork.Fit.CROP_FILL, Artwork.landscapeFit(true))
+        assertEquals(Artwork.Fit.FIT_COMPLETE, Artwork.headerFit(false))
+        assertEquals(Artwork.Fit.CROP_FILL, Artwork.headerFit(true))
     }
 }

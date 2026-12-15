@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sreeb</string>
+    <string name="watcher_name">Vigilante del lanzador Sreeb</string>
+    <string name="watcher_desc">Vigila cuando aparece la pantalla de inicio propia del TV y vuelve a abrir Sreeb en su lugar. No puede leer el contenido de la pantalla.</string>
+    <string name="launcher_access_name">Lanzador Sreeb</string>
+    <string name="launcher_access_desc">Permite que Sreeb realice acciones del sistema (Atrás, Inicio, Recientes, notificaciones) por ti. No puede leer el contenido de la pantalla.</string>
+    <string name="dream_desc">Protector de pantalla de Sreeb: un reloj tenue sobre tu fondo.</string>
+</resources>

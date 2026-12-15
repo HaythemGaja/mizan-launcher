@@ -253,8 +253,16 @@ final class TvTools {
 
     /** True when TV Town may see what other apps are playing (notification access is on). */
     static boolean seesPlaying(Context c) {
-        android.app.NotificationManager n = c.getSystemService(android.app.NotificationManager.class);
-        return n != null && n.isNotificationListenerAccessGranted(new ComponentName(c, MediaWatch.class));
+        ComponentName cn = new ComponentName(c, MediaWatch.class);
+        if (Build.VERSION.SDK_INT >= 27) {
+            android.app.NotificationManager n = c.getSystemService(android.app.NotificationManager.class);
+            return n != null && n.isNotificationListenerAccessGranted(cn);
+        }
+        // API 26: isNotificationListenerAccessGranted does not exist yet;
+        // the enabled-listeners secure setting is the same answer.
+        String on = android.provider.Settings.Secure.getString(c.getContentResolver(),
+                "enabled_notification_listeners");
+        return on != null && on.contains(cn.flattenToShortString());
     }
 
     static boolean playing(MediaController session) {

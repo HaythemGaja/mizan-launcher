@@ -50,7 +50,13 @@ final class Theme {
         int w = weight <= 450 ? 400 : weight <= 550 ? 500 : 700;
         Typeface face = roboto.get(w);
         if (face == null) {
-            face = Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), w, false);
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                face = Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), w, false);
+            } else {
+                // API 26-27: the weighted create() does not exist yet;
+                // bold stands in for the boldest weight.
+                face = Typeface.create("sans-serif", w >= 700 ? Typeface.BOLD : Typeface.NORMAL);
+            }
             roboto.put(w, face);
         }
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);

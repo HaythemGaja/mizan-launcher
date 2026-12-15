@@ -5728,8 +5728,16 @@ public class HomeView extends View implements Choreographer.FrameCallback, Glass
 
     /** Now playing needs notification access (Android shows other apps' players only to such an app). */
     private boolean mediaAccess() {
-        android.app.NotificationManager nm = getContext().getSystemService(android.app.NotificationManager.class);
-        return nm != null && nm.isNotificationListenerAccessGranted(new android.content.ComponentName(getContext(), MediaWatch.class));
+        android.content.ComponentName cn = new android.content.ComponentName(getContext(), MediaWatch.class);
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            android.app.NotificationManager nm = getContext().getSystemService(android.app.NotificationManager.class);
+            return nm != null && nm.isNotificationListenerAccessGranted(cn);
+        }
+        // API 26: isNotificationListenerAccessGranted does not exist yet;
+        // the enabled-listeners secure setting is the same answer.
+        String on = android.provider.Settings.Secure.getString(getContext().getContentResolver(),
+                "enabled_notification_listeners");
+        return on != null && on.contains(cn.flattenToShortString());
     }
 
     private static String clip(String t, int max) {

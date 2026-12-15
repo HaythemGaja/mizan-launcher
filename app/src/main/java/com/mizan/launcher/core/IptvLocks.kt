@@ -81,7 +81,11 @@ object IptvLocks {
      */
     fun stampValid(stampMs: Long, graceMinutes: Int, nowMs: Long, sessionStartMs: Long): Boolean {
         if (stampMs <= 0L) return false
-        if (graceMinutes > 0) return nowMs - stampMs < graceMinutes * 60_000L
+        // A future stamp (clock moved backwards) never grants grace —
+        // the same rule core/UnlockGrace applies to the global stamp;
+        // without it nowMs - stampMs is negative and always "inside"
+        // the window.
+        if (graceMinutes > 0) return nowMs >= stampMs && nowMs - stampMs < graceMinutes * 60_000L
         return stampMs >= sessionStartMs
     }
 

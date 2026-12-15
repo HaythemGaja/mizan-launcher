@@ -200,9 +200,10 @@ object TileLayout {
      * v2.0 portrait poster-card metrics (Tracker view): the card stands
      * [Design.POSTER_HEIGHT_TILES] uniform-tile heights tall and takes
      * its width from the 2:3 poster ratio, so a TMDB poster fills it
-     * edge-to-edge at CENTER_CROP with no letterbox. Derived from
-     * [tileMetrics] so the profile size key and column count scale
-     * posters exactly like tiles.
+     * exactly. Renderers use FIT_CENTER (v3.7: complete, never
+     * centre-cropped — off-ratio art is letterboxed, not cut).
+     * Derived from [tileMetrics] so the profile size key and column
+     * count scale posters exactly like tiles.
      */
     fun posterMetrics(
         screenWidthPx: Int,

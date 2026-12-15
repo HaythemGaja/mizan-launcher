@@ -217,7 +217,10 @@ class MainActivity : Activity() {
         hero.background = panel(0xff265666.toInt(),0xff172732.toInt(),14)
         Ui.roundClip(hero,14,this)
         if (lead.image.isNotBlank()) {
-            val iv = ImageView(this).apply { scaleType=ImageView.ScaleType.CENTER_CROP }
+            // Poster art renders COMPLETE, never centre-cropped (the
+            // v3.7 PosterCards rule): a 2:3 poster in this landscape
+            // hero would otherwise lose its top and bottom.
+            val iv = ImageView(this).apply { scaleType=ImageView.ScaleType.FIT_CENTER }
             hero.addView(iv,FrameLayout.LayoutParams(-1,-1)); TmdbImages.load(lead.image,iv,960)
         }
         val label = LinearLayout(this).apply {
@@ -244,7 +247,9 @@ class MainActivity : Activity() {
                 }
                 if (t.icon != null || t.image.isNotBlank()) {
                     val art = ImageView(this)
-                    art.scaleType=if(t.icon != null) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+                    // Never centre-crop poster art (v3.7 rule): the
+                    // tile's landscape art box would cut a 2:3 poster.
+                    art.scaleType=ImageView.ScaleType.FIT_CENTER
                     tile.addView(art,LinearLayout.LayoutParams(-1,dp(if(t.icon!=null) 44 else 105)))
                     if(t.icon!=null) art.setImageDrawable(t.icon) else TmdbImages.load(t.image,art,400)
                 }

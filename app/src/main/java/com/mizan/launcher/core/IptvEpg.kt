@@ -134,11 +134,15 @@ object IptvEpg {
                         ent == "apos" -> { sb.append('\''); i = semi + 1; continue }
                         ent.startsWith("#x") || ent.startsWith("#X") -> {
                             val code = ent.substring(2).toIntOrNull(16)
-                            if (code != null) { sb.append(code.toChar()); i = semi + 1; continue }
+                            if (code != null && code in 0..0x10FFFF && code !in 0xD800..0xDFFF) {
+                                sb.appendCodePoint(code); i = semi + 1; continue
+                            }
                         }
                         ent.startsWith("#") -> {
                             val code = ent.substring(1).toIntOrNull()
-                            if (code != null) { sb.append(code.toChar()); i = semi + 1; continue }
+                            if (code != null && code in 0..0x10FFFF && code !in 0xD800..0xDFFF) {
+                                sb.appendCodePoint(code); i = semi + 1; continue
+                            }
                         }
                     }
                 }
@@ -286,7 +290,7 @@ object IptvEpg {
     /**
      * The EPG retention window (v2.4): the store keeps a programme
      * only while it can still matter to the guide / catch-up —
-     * it ends after [nowMs] − 1h and starts before [nowMs] + 24h.
+     * it ends after [nowMs] − 7 days and starts before [nowMs] + 7 days.
      * A full XMLTV document covers days of listings for thousands
      * of channels; retaining all of it is the same unbounded-memory
      * mistake as the catalogue documents were.

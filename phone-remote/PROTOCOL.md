@@ -43,7 +43,7 @@ Every request carries the pairing code shown on the TV:
 | command | params | effect |
 | :- | :- | :- |
 | `status` | — | Current state (see below). |
-| `setStyle` | `style`: `"clean"` \| `"tv"` \| `"watch"` | Switches the home style. TV/Watch stores are untouched, so going back restores them exactly. |
+| `setStyle` | `style`: `"cinema"` \| `"tv"` | Switches the home style. (Legacy `"clean"`/`"watch"` are also accepted and store as Cinema, matching the TV's own style normalization.) |
 | `setTheme` | `themeId`: one of the ids from `themeOptions` | Switches the Look & wallpaper theme preset. |
 | `setAppLock` | `enabled`: boolean | Suspends (`false`) or restores (`true`) enforcement of per-app arrow locks. Membership is untouched. |
 | `setFolderLock` | `enabled`: boolean | Same, for per-folder arrow locks. |
