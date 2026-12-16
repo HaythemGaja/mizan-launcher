@@ -236,12 +236,25 @@ public class MyMoviesView extends View implements Choreographer.FrameCallback {
     public void doFrame(long frameTimeNanos) {
         scheduled = false;
         if (!running) return;
-        if (++vsyncs % 2 == 0) {   // 30 fps
-            bg.step(SystemClock.uptimeMillis());
-            invalidate();
+        if (++vsyncs % 2 == 0) {   // 30 fps while anything moves
+            long now = SystemClock.uptimeMillis();
+            bg.step(now);
+            // Settled: redraw only every eighth vsync (about 7 a second, Home's
+            // idle-timer pace) instead of thirty full draws a second. The backdrop
+            // drift and its scene fade still step smoothly at that rate; a still
+            // screen simply stops costing thirty redraws a second on a small TV.
+            if (moving(now) || vsyncs % 8 == 0) invalidate();
         }
         scheduled = true;
         Choreographer.getInstance().postFrameCallback(this);
+    }
+
+    /** True while a fade or glide is still travelling (the selection glide redraws itself). */
+    private boolean moving(long now) {
+        return stage.moving(now)
+                || now - plateAt < Frost.GLIDE_MS
+                || now - scrollStart < Theme.MOVE_MS
+                || now - shelfAt < Frost.GLIDE_MS;
     }
 
     @Override

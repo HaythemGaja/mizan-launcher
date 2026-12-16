@@ -22,6 +22,8 @@ import android.media.tv.TvContract;
 import android.os.Build;
 import android.os.StatFs;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -506,12 +508,36 @@ final class TvTools {
     /** A picture from an app's own address (content://, or a web host ImageCache doesn't fetch), at most 960 px wide. */
     private static Bitmap read(Context c, String address) {
         try (InputStream source = address.startsWith("http") ? web(address) : c.getContentResolver().openInputStream(android.net.Uri.parse(address))) {
-            Bitmap picture = source == null ? null : BitmapFactory.decodeStream(source);
-            if (picture == null || picture.getWidth() <= 960) return picture;
-            return Bitmap.createScaledBitmap(picture, 960, Math.max(1, picture.getHeight() * 960 / picture.getWidth()), true);
-        } catch (Exception unreadable) {
+            if (source == null) return null;
+            // Bounded like every other decode in the app: capped bytes, then a
+            // two-pass sampled decode. The old full-size decode (scaled only
+            // afterwards) peaked at the source's whole bitmap — and an
+            // OutOfMemoryError there escaped the Exception catch and crashed.
+            byte[] bytes = readCapped(source);
+            if (bytes == null) return null;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int sample = 1;
+            while (bounds.outWidth / (sample * 2) > 960) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        } catch (Exception | OutOfMemoryError unreadable) {
             return null;
         }
+    }
+
+    /** The stream's bytes, or null when they pass the cap (8 MB, the artwork fetcher's limit). */
+    private static byte[] readCapped(InputStream source) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[16 * 1024];
+        for (int n; (n = source.read(buf)) > 0; ) {
+            out.write(buf, 0, n);
+            if (out.size() > 8 * 1024 * 1024) return null;
+        }
+        return out.toByteArray();
     }
 
     private static InputStream web(String address) throws java.io.IOException {

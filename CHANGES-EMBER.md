@@ -848,3 +848,270 @@ Baseline clean-copy build (before fixes), then after:
   targeted themes; pass 2 recorded its 150 stale pins).
 - Nothing was committed or pushed; there is still no git
   checkout in this tree. All changes are plain files.
+
+---
+
+# Fourth pass — performance on 32-bit TV hardware + D-pad focus (appended)
+
+Themes only, per the Dec 15 plan bar: measurable waste on
+32-bit TV hardware, and unreachable or invisible D-pad
+controls a user could actually hit. Pass 1–3 fixes were read
+and not redone. Same constraints: smallest correct changes,
+no redesign or new features, no layout/content changes, no
+commit/push, no emulator, no keystore added. TV-safety
+re-checked: nothing here touches any disable/kill path, and
+`launcherx` (plus gms/Play/Settings/System UI) remains
+covered by `core/NeverList` and `tvtown/Cleanup.KEEP`
+exactly as pass 1 verified. Build environment this pass:
+Temurin JDK 17.0.21.1 (`~/jdks/jdk17`), Android SDK platform
+34 (`~/Android/Sdk`), Gradle wrapper 8.7.
+
+## Fixes applied (fourth pass)
+
+### P4-1. My Movies redrew the whole screen 30 times a second, settled or not
+
+- Where: `tvtown/MyMoviesView.java`, `doFrame`.
+- Mechanism: the frame callback invalidated unconditionally
+  every second vsync (30 fps) for as long as the view ran —
+  no moving check, no idle pause, no pacing, and no
+  RenderNode section caching (unlike its sibling `HomeView`,
+  which gates on `moving(now)`, paces slow TVs down, halves
+  the rate in Lite, caches sections, and pauses after five
+  idle minutes). Every settled frame re-ran the full custom
+  `onDraw`: backdrop, grid cards (including the focused
+  card's shadow-layer blur), plates and menus. On 32-bit TV
+  hardware that is thirty full canvas draws a second-budget
+  spent on a still screen, competing with the navigation
+  animations themselves.
+- Fix: `doFrame` still steps the backdrop every frame, but
+  invalidates at 30 fps only while something is travelling
+  (new `moving(now)`: ArtStage fade, plate glide, grid-scroll
+  glide, shelf glide — the selection glide already redraws
+  itself via `postInvalidateOnAnimation`). Settled, it
+  redraws every eighth vsync (~7 fps, Home's idle-timer
+  pace): the backdrop's slow drift and 2.5 s scene fade
+  still step smoothly, keypress-driven state changes land
+  within one 33 ms frame tick, and moving animations are
+  byte-for-byte the old path.
+- Test: none possible at JVM level — this is an Android
+  custom View with no harness (same limitation as pass 1
+  fix 7). Pinned by full compilation, lint, and the
+  `verification/run.py` Java parse (88 sources). Visual
+  smoothness at the settled rate is unverified on a device
+  (see Unverified).
+
+### P4-2. Watch-next pictures decoded at full size, and the OOM escaped the catch
+
+- Where: `tvtown/TvTools.java`, `read` (used by
+  `keepPicture` for Watch Next thumbnail/poster URIs from
+  other apps, via `HomeView`'s watch-next rows).
+- Mechanism: `BitmapFactory.decodeStream(source)` decoded
+  the ENTIRE source bitmap and scaled to 960 px only
+  afterwards, so peak memory was the full-size bitmap plus
+  the scaled copy held together (a 4000×4000 poster peaks
+  at ~64 MB + ~3.7 MB). Worse, the surrounding
+  `catch (Exception)` cannot catch `OutOfMemoryError` (an
+  `Error`), so a large enough app-published poster crashed
+  the process instead of failing open to "no picture".
+  Every other decode in the merged tree is already bounded
+  (Kotlin `data/DecodeBounds`, two-pass in `ImageCache`);
+  this was the one unbounded path a user could hit.
+- Fix: same bounded shape as the rest of the app — stream
+  bytes capped at 8 MB (the `ArtworkImages` limit), bounds
+  pass, then a sampled decode landing at most 960 px wide
+  (power-of-two sample, so a >960 px source may land
+  between 481–960 px instead of exactly 960; imperceptible
+  at card sizes, and the peak is now the ≤960 px bitmap
+  alone). The catch also covers `OutOfMemoryError`, so any
+  residual allocation failure reads as no-picture, as
+  before for ordinary failures.
+- Test: none at JVM level (framework decode, no harness).
+  Pinned by compilation, lint, and the verification parse.
+  Runtime on a device with a huge Watch Next poster is
+  unverified (no emulator per orders).
+
+### P4-3. Search's "Search IPTV library" row had the weakest focus signal in the app
+
+- Where: `ui/SearchActivity.kt`, `rebuildResultsInner`
+  (the results' first row when a query is typed).
+- Mechanism: this was the only clickable control in the
+  Kotlin UI built as a stock `android.widget.Button` with
+  no `Ui.focusLift`: its focused indication was the
+  Material theme's subtle button tint alone. It is also
+  the row focus lands on first (D-pad DOWN from the
+  keyboard's bottom row focuses `resultRows[0]`), i.e. the
+  control most likely to be the focused one is the one
+  whose focus is hardest to see from the couch. Every
+  sibling (chips, header buttons, keys, cards, settings
+  rows) uses the shared treatment — accent stroke at
+  `Design.FOCUS_STROKE_DP`, lift tint, scale — precisely so
+  focus reads at distance (`ui/Ui.kt`).
+- Fix: the Button now carries `Ui.tileBackground(accent,
+  false, 10)` plus `Ui.focusLift(this, accent, 10)` and an
+  explicit white text colour (so it stays readable on the
+  translucent tile background). Widget, text, click action
+  and focus order are unchanged; only the focus rendering
+  joins the shared treatment.
+- Test: none at JVM level (Activity view). Pinned by
+  compilation and lint. Appearance on a device unverified.
+
+## Audit coverage — checked, no defect found
+
+Focus visibility/reachability (D-pad):
+
+- Compact home (`MainActivity`): every tile/nav/hero is
+  bound focusable with a 3dp accent stroke + tint on focus;
+  the explicit `nextFocus*` graph reaches every row
+  (nav RIGHT → hero, row left-edge → nav, up/down clamped
+  into shorter rows); initial/restored focus is requested
+  on both the cold shell and the warmed rebuild.
+- Poster/IPTV cards (`PosterCards`, `IptvCards`): focusable
+  frames with `focusLift`; IPTV cards add a white focus
+  border over the art. Title/meta below the card are
+  non-focusable by design (the frame is the control).
+- Settings (`SettingsActivity` + `core/SettingsDpad`):
+  every detail control is built by `row()`/`toggleRow()`,
+  both of which register into `detailFocusable` while
+  building — there is no other clickable factory in the
+  file (verified by grepping every `setOnClickListener` /
+  `isFocusable` site). The pure routing table is
+  host-tested (105 assertions, green). Rows scroll into
+  view on focus; search button, nav rows and switch rows
+  all carry visible focus styles.
+- All Apps / Guide / IPTV browser: initial focus and
+  rebuild-restore are explicit (`focusFirstTile`,
+  tag-restore, first-card/first-row fallback); episode and
+  guide rows swap to the focused tile background; chips
+  distinguish selected (accent stroke at rest) from focused
+  (stroke + scale).
+- Search / Keyboard / PIN dialogs: keyboard↔results
+  boundary handoffs are intercepted both ways with a
+  remembered key; `KeyboardDialog` keys and Done use
+  `focusLift` and initial focus is posted on show;
+  `ArrowPinDialog` has a focusable anchor plus a dialog
+  key listener that consumes every direction (BACK cancels).
+- Player (`PlayerActivity`): controller buttons are
+  Media3's own; the custom "Playback options" view is
+  focusable with `focusLift` while the controller shows,
+  and the same options dialog is reachable regardless via
+  MENU and long-press OK — no focus state can strand it.
+- Forecast: deliberately no focusable children; D-pad
+  scrolls the page manually, BACK leaves. Nothing to reach.
+- TV Town custom views (`HomeView`, `DiscoverActivity`,
+  `TitleActivity`, `CleanupActivity`, `ControlCenter`,
+  `SportsActivity`, `MyMoviesView`): every screen is
+  key-driven with drawn selections (plates/rings), and the
+  zone transitions checked (Discover rail/bar/rows,
+  ControlCenter tile grid + category exit, MyMovies
+  bar/grid/buttons/menus, Title rating mode) each have a
+  BACK/LEFT/UP exit — no dead-end zone found. No Java view
+  uses `setOnClickListener` (all custom-drawn), so there is
+  no touch-only control hiding in the Town UI.
+
+Performance (32-bit), checked and already disciplined:
+
+- Image memory: `TmdbImages` (24 MB BYTE-bounded LRU,
+  sampled decode ≤512/1024 px, 2-thread pool, 6 MB download
+  cap), `DecodeBounds` two-pass everywhere in Kotlin
+  (AccentUtil, ArtworkImages 8 MB cap, Bing/Reddit
+  fetchers), Town `ImageCache` (heap-fraction LRU 1/16–1/8,
+  RGB_565 sampled decode, 100 MB disk cap with LRU trim),
+  `Net.get` 6 MB response cap. The two exceptions are
+  P4-2 (fixed) and dead `LiveTv.loadLogo` (below).
+- Frame loops: `HomeView` (moving-gated, pace-halving,
+  Lite, RenderNode section signatures, 5-minute idle
+  pause), `TvTownDream.ClockView` (invalidate throttled to
+  ~1 fps settled / 20 fps during fades), Sports refresh
+  30 s, Discover settle debounce 260 ms. `MyMoviesView`
+  was the outlier (P4-1).
+- Background work: DiagLog watchdog sleeps 2 s and posts a
+  beat; `HomeKeyService` guard is bounded (700 ms × 12);
+  `WatcherService` is event-driven with 2 s→30 s backoff;
+  player checkpoint every 5 s writes a capped resume list
+  (`RESUME_CAP`); IPTV browsing pages at `GRID_CAP`=200
+  per slice with a 1000-card render cap; `snapshot()` loads
+  categories only, never the catalogue.
+
+## Found, not fixed (fourth pass)
+
+- **`data/LiveTv.loadLogo` decodes unbounded** (full
+  `decodeStream`, per-logo `thread {}`, cache capped by
+  entry count 32, not bytes) — the same defect class as
+  P4-2. Left: it has no caller anywhere in the tree
+  (verified by grep over all sources), so no user can hit
+  it; deleting or bounding dead code is cleanup, not a
+  fix, and stays out of this pass's bar. Noted for whoever
+  next wires channel logos.
+- **`HomeView`'s settled cadence still steps at 60/30 fps**
+  until the 5-minute idle pause, and its `animTick`
+  redraws every 140 ms while running. Left: the draws are
+  mostly cached RenderNode composites, `step()` when
+  settled is trivial arithmetic plus a hero compare, and
+  the idle pause bounds the cost — while tightening the
+  gate risks freezing the info/all-apps fades, which
+  `moving()` does not cover and which this 140 ms tick
+  currently drives. The cure needs a device to validate;
+  not attempted blind.
+- **IPTV catalogue renders up to 1000 live card views**
+  (~7 views each) inside a ScrollView and rebuilds all of
+  them on every page append. Left: bitmaps stay bounded
+  (24 MB LRU) and the 1000 cap is deliberate with a
+  "Showing the first N" message; lowering the cap changes
+  visible content, and incremental-append is a
+  rebuild-architecture change, not a smallest fix.
+- **Search: typing with a physical keyboard while focus
+  is in the results destroys the focused view**
+  (results rebuild on each character). Left: the remote-only
+  path never sends those keys while browsing results, and
+  one D-pad press re-acquires focus afterwards; fixing it
+  means focus-restore bookkeeping in the rebuild, not a
+  smallest change.
+- Pass 1–3 findings otherwise stand as recorded there
+  (M3U live 32-bit ids, stale sim pins, dead
+  `HomeStyle.isClean/isWatch/isIptv`, TV Town hero
+  cropping, `IptvStore.scan` legacy totals, EPG day
+  validation, forecast hour range).
+
+## Exact test and build results (fourth pass, this machine)
+
+State before these fixes was pass 3's recorded tree
+(37 JVM tests green); no JVM tests were added this pass —
+the three fixes live in Android-framework code with no
+JVM harness (custom View frame loop, BitmapFactory decode,
+Activity view), so they are pinned by compilation, lint,
+and the verification parse, exactly as pass 1's fixes 1/7.
+
+- `./gradlew --no-daemon :app:testDebugUnitTest
+  :app:lintDebug :app:assembleDebug` — BUILD SUCCESSFUL
+  (2m). Unit tests **37** (31 LauncherRegressionTest + 6
+  SettingsRegressionTest), 0 failures, 0 errors, 0 skipped
+  (read from the JUnit XML reports). Lint **0 errors**,
+  255 warnings (identical to passes 1–3). Debug APK
+  7,564,208 bytes, default debug signing; no keystore in
+  the tree.
+- `cd phone-remote && ./gradlew --no-daemon
+  :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`
+  — BUILD SUCCESSFUL. RemoteRegressionTest **5 tests**,
+  0 failures. (Phone code unchanged this pass.)
+- `python3 verification/run.py` (JDK 17 on PATH): 88
+  Android Java sources parsed, **105 focus and playlist
+  assertions passed**, SQLite checks passed, component
+  registrations and resource XML passed, backup-rule
+  exclusions passed, MP4/HLS/DASH fixtures decoded with
+  FFmpeg. (First attempt died on a transient /tmp disk
+  quota shared with parallel lanes; the immediate retry
+  was green with no tree changes between attempts.)
+
+## Unverified, plainly (fourth pass)
+
+- `:app:connectedDebugAndroidTest` was **not run** —
+  starting an emulator remains out of bounds.
+- P4-1's settled-rate smoothness (backdrop drift/fade at
+  ~7 fps), P4-2's sampled-decode rendering for a huge
+  Watch Next poster, and P4-3's Button appearance have no
+  execution evidence beyond compilation, lint, and Java
+  parsing. No device or emulator was available or permitted.
+- Nothing was committed or pushed; there is still no git
+  checkout in this tree. All changes are plain files
+  (`tvtown/MyMoviesView.java`, `tvtown/TvTools.java`,
+  `ui/SearchActivity.kt`, this file).

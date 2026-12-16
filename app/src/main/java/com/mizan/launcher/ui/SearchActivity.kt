@@ -366,6 +366,12 @@ class SearchActivity : Activity() {
             val search = android.widget.Button(this).apply {
                 text = "Search IPTV library for “$query”"
                 isAllCaps = false
+                setTextColor(0xFFFFFFFF.toInt())
+                // The shared focus treatment like every other control: the
+                // stock Button focused tint alone is the weakest focus
+                // signal in the app, and this row takes focus first.
+                background = Ui.tileBackground(accent, false, 10, this@SearchActivity)
+                Ui.focusLift(this, accent, 10)
                 setOnClickListener { startActivity(IptvActivity.intent(this@SearchActivity, IptvActivity.TAB_SEARCH).putExtra("query", query)) }
             }
             rows.add(listOf(search))
